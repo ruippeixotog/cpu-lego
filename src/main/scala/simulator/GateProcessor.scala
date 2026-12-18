@@ -91,8 +91,12 @@ final case class GateProcessor(
       * Recorded instead of printed or thrown, so callers observe them explicitly.
       */
     val faults: Vector[Fault] = Vector.empty,
-    /** Attached devices, in attach order. A device's context and driven pins travel with its entry. */
-    val devices: Vector[DeviceEntry] = Vector.empty
+    /** Attached devices, in attach order. A device's context travels with its entry. */
+    val devices: Vector[DeviceEntry] = Vector.empty,
+    /** Pins currently driven by devices, indexed by port: the devices driving each port and their values. Ports no
+      * device drives are absent, so reading a port stays a map lookup.
+      */
+    private val deviceDrives: Map[Port, Map[Device, Boolean]] = Map.empty
 ) extends EngineState {
 
   private def schedule(after: Long, ev: GateProcessor.Event): GateProcessor =
@@ -100,12 +104,15 @@ final case class GateProcessor(
 
   inline def tick = t
 
-  def get(port: Port): Option[Boolean] =
-    (portValues(port).toList ++ devices.flatMap(_.driven.get(port))).distinct match {
-      case v :: Nil => Some(v)
-      case Nil => groupValues(c.groupOf(port))
-      case _ => None
-    }
+  def get(port: Port): Option[Boolean] = {
+    val drives = deviceDrives.getOrElse(port, Map.empty)
+    if (drives.isEmpty) portValues(port).orElse(groupValues(c.groupOf(port)))
+    else
+      (portValues(port).toList ++ drives.values).distinct match {
+        case v :: Nil => Some(v)
+        case _ => None
+      }
+  }
 
   inline def get(bus: Ports): Vector[Option[Boolean]] = bus.map(get)
   inline def isLow(port: Port): Boolean = get(port) == Some(false)
@@ -174,15 +181,17 @@ final case class GateProcessor(
         case PortGroupCheck(_) => 3
       }
       // Ports whose effective value this batch may change: a port's own drive, or every port of a driven group.
-      candidatePorts ++= sortedEvs.flatMap {
-        case PortChange(port, _) => Set(port)
-        case DeviceDrive(_, port, _) => Set(port)
-        case PortGroupDrive(group) => c.portsOf(group)
-        case PortGroupCheck(_) => Set.empty
-      }
+      // Only device callbacks consume them, so collect them only when a device is attached.
+      if (devices.nonEmpty)
+        candidatePorts ++= sortedEvs.flatMap {
+          case PortChange(port, _) => Set(port)
+          case DeviceDrive(_, port, _) => Set(port)
+          case PortGroupDrive(group) => c.portsOf(group)
+          case PortGroupCheck(_) => Set.empty
+        }
       post = post.copy(events = post.events.tail).processEvents(sortedEvs)
     }
-    Some(post.runDeviceCallbacks(this, candidatePorts))
+    Some(if (devices.isEmpty) post else post.runDeviceCallbacks(this, candidatePorts))
   }
 
   /** Run the device callbacks for this tick's net changes, in attach order then registration order. Each callback runs
@@ -212,7 +221,7 @@ final case class GateProcessor(
     else {
       val settled = runTo(t)
       val ctx = new DeviceContextImpl(device)
-      val withDevice = settled.copy(devices = settled.devices :+ DeviceEntry(device, ctx, Map.empty))
+      val withDevice = settled.copy(devices = settled.devices :+ DeviceEntry(device, ctx))
       ctx.current = withDevice
       device.onAttach(ctx)
       ctx.current
@@ -224,23 +233,30 @@ final case class GateProcessor(
     * groups re-resolve after the wire delay, and no synthetic callbacks fire for the release itself.
     */
   def detach(device: Device): GateProcessor =
-    devices.find(_.device eq device) match {
-      case None => this
-      case Some(entry) =>
-        val noPending = copy(events = events.flatMap { case (tick, evs) =>
-          val kept = evs.filterNot {
-            case DeviceDrive(d, _, _) => d eq device
-            case _ => false
-          }
-          if (kept.nonEmpty) Some(tick -> kept) else None
-        })
-        val removed = noPending.copy(devices = noPending.devices.filterNot(_.device eq device))
-        val released = entry.driven.keys
-          .map(c.groupOf)
-          .toSet
-          .foldLeft(removed) { (s, group) => s.schedule(conf.wireDelay, PortGroupDrive(group)) }
-        device.onDetach()
-        released
+    if (!devices.exists(_.device eq device)) this
+    else {
+      val noPending = copy(events = events.flatMap { case (tick, evs) =>
+        val kept = evs.filterNot {
+          case DeviceDrive(d, _, _) => d eq device
+          case _ => false
+        }
+        if (kept.nonEmpty) Some(tick -> kept) else None
+      })
+      val drivenPorts = deviceDrives.collect { case (port, drives) if drives.contains(device) => port }
+      val remainingDrives = drivenPorts.foldLeft(deviceDrives) { (drives, port) =>
+        val remaining = drives(port) - device
+        if (remaining.isEmpty) drives - port else drives + ((port, remaining))
+      }
+      val removed = noPending.copy(
+        devices = noPending.devices.filterNot(_.device eq device),
+        deviceDrives = remainingDrives
+      )
+      val released = drivenPorts
+        .map(c.groupOf)
+        .toSet
+        .foldLeft(removed) { (s, group) => s.schedule(conf.wireDelay, PortGroupDrive(group)) }
+      device.onDetach()
+      released
     }
 
   /** Schedule a device drive, cancelling the device's pending drives of the same pin scheduled at or after the new
@@ -314,22 +330,23 @@ final case class GateProcessor(
         .schedule(conf.wireDelay, PortGroupDrive(c.groupOf(port)))
     }
 
-  /** Apply a device drive: record it in the device's driven slot (never in `portValues`, so two drivers of the same
+  /** Apply a device drive: record it in the port's device drives (never in `portValues`, so two drivers of the same
     * port contend like any others), propagate through watching gates, and schedule the group re-resolution after the
     * wire delay. A drive to the value the device already drives is a no-op. Pending drives of a detached device are
     * cancelled at detach, so the device is always attached here.
     */
   private def applyDeviceDrive(device: Device, port: Port, newValue: Option[Boolean]): GateProcessor = {
-    val idx = devices.indexWhere(_.device eq device)
-    val entry = devices(idx)
-    if (entry.driven.get(port) == newValue) this
+    val drives = deviceDrives.getOrElse(port, Map.empty)
+    if (drives.get(device) == newValue) this
     else {
-      val driven =
+      val updated =
         newValue match {
-          case Some(v) => entry.driven + ((port, v))
-          case None => entry.driven - port
+          case Some(v) => deviceDrives + ((port, drives + ((device, v))))
+          case None =>
+            val remaining = drives - device
+            if (remaining.isEmpty) deviceDrives - port else deviceDrives + ((port, remaining))
         }
-      copy(devices = devices.updated(idx, entry.copy(driven = driven)))
+      copy(deviceDrives = updated)
         .runObservers(port)
         .schedule(conf.wireDelay, PortGroupDrive(c.groupOf(port)))
     }
@@ -342,8 +359,9 @@ final case class GateProcessor(
     portNames.getOrElse(port, s"<${Integer.toHexString(System.identityHashCode(port))}>")
 
   private def groupDrivenValues(group: PortGroup): List[Boolean] =
-    c.portsOf(group).toList.map(portValues).flatten ++
-      devices.flatMap(entry => c.portsOf(group).flatMap(entry.driven.get))
+    c.portsOf(group).toList.flatMap { port =>
+      portValues(port).toList ++ deviceDrives.getOrElse(port, Map.empty).values
+    }
 
   private def runObservers(group: PortGroup): GateProcessor =
     c.portsOf(group).foldLeft(this)(_.runObservers(_))

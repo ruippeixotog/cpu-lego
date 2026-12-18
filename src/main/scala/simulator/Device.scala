@@ -127,13 +127,10 @@ private[simulator] final case class OnChangeRegistration(ports: Vector[Port], f:
     ports.exists(p => candidates.contains(p) && before.get(p) != after.get(p))
 }
 
-/** One attached device: the device itself, the context its callbacks close over, and the pins it currently drives with
-  * a non-floating value, for detach.
-  */
+/** One attached device: the device itself and the context its callbacks close over. */
 private[simulator] final case class DeviceEntry(
     device: Device,
-    ctx: DeviceContextImpl,
-    driven: Map[Port, Boolean]
+    ctx: DeviceContextImpl
 )
 
 /** The [[DeviceContext]] implementation: a thin facade over the processor the engine is currently threading through a
