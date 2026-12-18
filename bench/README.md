@@ -45,9 +45,8 @@ noise, not a gain.
 
 Base vs head: alternate single-fork runs between the two builds (A, B, A,
 B…) with `sbt "bench --forks 1"` on each checkout, so drift hits both sides
-equally, and compare the medians of the collected forks; or compare full
-`--write-results`-style suites back-to-back on one machine and treat a
-difference inside the reported range as noise.
+equally, and compare the medians of the collected forks; a difference inside
+the reported range is noise.
 
 ## Tracked results
 

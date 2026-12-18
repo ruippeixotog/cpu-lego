@@ -5,17 +5,10 @@ import simulator.{GateEngine, GateProcessor}
 /** One fork's measurement of a workload: the median ns/edge across its measured iterations. */
 case class ForkMeasurement(
     medianNsPerEdge: Double,
-    iterations: Int,
-    totalEdges: Long,
     transitionsPerEdge: Double // 0 unless --profile
 )
 
-/** A workload's result across all forks: the median, min and max of the forks' median ns/edge.
-  *
-  * Per-JVM offsets dominate the noise (the issue's findings: separate JVMs on one commit differ by 5–14% while
-  * iterations inside one JVM vary by 1.5–2%), so the median across forks is the reported number and the min–max range
-  * is the honest error bar — never a single fork's value.
-  */
+/** A workload's forks; the median of their medians is the reported number, min–max the error bar. */
 case class WorkloadResult(workload: String, forks: List[ForkMeasurement]) {
   require(forks.nonEmpty, "a workload result needs at least one fork")
 
@@ -35,8 +28,7 @@ case class WorkloadResult(workload: String, forks: List[ForkMeasurement]) {
   def transitionsPerEdge: Double = Bench.median(forks.map(_.transitionsPerEdge))
 
   /** Wall-clock nanoseconds per signal transition (`--profile` mode only). */
-  def nsPerTransition: Double =
-    if (transitionsPerEdge > 0) medianNsPerEdge / transitionsPerEdge else 0.0
+  def nsPerTransition: Double = medianNsPerEdge / transitionsPerEdge
 }
 
 /** Best-effort description of the machine a benchmark ran on, for the console report and `bench/results.md`. */
@@ -172,7 +164,6 @@ object Bench {
           case None =>
             println(s"unknown workload '$name'; available: ${Workloads.all.map(_.name).mkString(", ")}")
             sys.exit(1)
-            Nil
         }
       case None => Workloads.all
     }
@@ -182,7 +173,6 @@ object Bench {
         case e: Exception =>
           println(s"benchmark failed: ${e.getMessage}")
           sys.exit(1)
-          Nil
       }
     println(Report.text(results, opts))
     if (opts.writeResults) ResultsLog.write(results) match {
@@ -193,25 +183,18 @@ object Bench {
     }
   }
 
-  /** Run a workload in fresh JVMs, sequentially so forks never contend for CPU, and aggregate their medians.
-    * `classpath` defaults to this JVM's classpath, which is the benchmark classpath when Bench runs forked from sbt;
-    * callers running inside another JVM (e.g. tests under `Test / fork := false`) pass their own.
-    */
-  def runForked(
-      workload: Workload,
-      opts: Options,
-      classpath: String = sys.props("java.class.path")
-  ): WorkloadResult =
-    WorkloadResult(workload.name, (1 to opts.resolvedForks).map(_ => launchFork(workload, opts, classpath)).toList)
+  /** Run a workload in fresh JVMs, sequentially so forks never contend for CPU, and aggregate their medians. */
+  def runForked(workload: Workload, opts: Options): WorkloadResult =
+    WorkloadResult(workload.name, (1 to opts.resolvedForks).map(_ => launchFork(workload, opts)).toList)
 
-  /** Launch one benchmark JVM (same `java`, given classpath, G1 regardless of the parent's GC) and parse its result. */
-  private def launchFork(workload: Workload, opts: Options, classpath: String): ForkMeasurement = {
+  /** Launch one benchmark JVM (same `java` and classpath, G1 regardless of the parent's GC) and parse its result. */
+  private def launchFork(workload: Workload, opts: Options): ForkMeasurement = {
     val javaBin = java.nio.file.Paths.get(sys.props("java.home"), "bin", "java").toString
     val cmd = Seq(
       javaBin,
       "-XX:+UseG1GC",
       "-cp",
-      classpath,
+      sys.props("java.class.path"),
       "bench.BenchFork",
       workload.name,
       opts.warmupSeconds.toString,
@@ -268,7 +251,6 @@ object Bench {
         case _: NumberFormatException =>
           println("a numeric flag got a non-numeric value; see --help")
           sys.exit(1)
-          Options()
       }
     if (opts.forks.exists(_ < 1)) {
       println("--forks must be at least 1")

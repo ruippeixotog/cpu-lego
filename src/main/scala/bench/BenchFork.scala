@@ -9,8 +9,9 @@ object BenchFork {
   val resultPrefix = "BENCH_FORK_RESULT"
 
   def main(args: Array[String]): Unit = {
-    val (workload, warmupSeconds, measureSeconds, profile) = parse(args.toList)
-    val measurement = measure(workload, warmupSeconds, measureSeconds, profile)
+    val name :: warmup :: measureSeconds :: flags = args.toList: @unchecked
+    val measurement =
+      measure(Workloads.named(name).get, warmup.toDouble, measureSeconds.toDouble, flags.contains("--profile"))
     println(formatResult(measurement))
   }
 
@@ -51,53 +52,19 @@ object BenchFork {
       iters += 1
     }
     val transitions = countTransitions()
-    ForkMeasurement(
-      Bench.median(samples.toSeq),
-      iters,
-      totalEdges,
-      if (profile && totalEdges > 0) transitions.toDouble / totalEdges else 0.0
-    )
+    ForkMeasurement(Bench.median(samples.toSeq), transitions.toDouble / totalEdges)
   }
 
   def formatResult(m: ForkMeasurement): String =
-    s"$resultPrefix ${m.medianNsPerEdge} ${m.iterations} ${m.totalEdges} ${m.transitionsPerEdge}"
+    s"$resultPrefix ${m.medianNsPerEdge} ${m.transitionsPerEdge}"
 
   def parseResult(line: String): ForkMeasurement = {
     val parts = line.split("\\s+")
     require(
-      parts.length == 5 && parts(0) == resultPrefix,
+      parts.length == 3 && parts(0) == resultPrefix,
       s"malformed benchmark fork result line: '$line'"
     )
-    ForkMeasurement(parts(1).toDouble, parts(2).toInt, parts(3).toLong, parts(4).toDouble)
+    ForkMeasurement(parts(1).toDouble, parts(2).toDouble)
   }
 
-  private def parse(args: List[String]): (Workload, Double, Double, Boolean) = args match {
-    case name :: warmup :: measure :: rest =>
-      val profile = rest match {
-        case List("--profile") => true
-        case Nil => false
-        case _ =>
-          println(s"unknown benchmark fork arguments: ${rest.mkString(" ")}")
-          sys.exit(1)
-          false
-      }
-      Workloads.named(name) match {
-        case Some(w) =>
-          try (w, warmup.toDouble, measure.toDouble, profile)
-          catch {
-            case _: NumberFormatException =>
-              println("benchmark fork warmup/measure seconds must be numbers")
-              sys.exit(1)
-              (w, 0.0, 0.0, profile)
-          }
-        case None =>
-          println(s"unknown workload '$name'")
-          sys.exit(1)
-          (Sap1Workload, 0.0, 0.0, profile)
-      }
-    case _ =>
-      println("usage: bench.BenchFork <workload> <warmupSeconds> <measureSeconds> [--profile]")
-      sys.exit(1)
-      (Sap1Workload, 0.0, 0.0, false)
-  }
 }

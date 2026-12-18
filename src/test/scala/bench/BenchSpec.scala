@@ -43,8 +43,6 @@ class BenchSpec extends BaseSpec {
     "report a positive median ns/edge over at least one iteration" in {
       val m = BenchFork.measure(Sap1Workload, warmupSeconds = 0.05, measureSeconds = 0.1)
       m.medianNsPerEdge must be_>(0.0)
-      m.iterations must be_>=(1)
-      m.totalEdges must beEqualTo(m.iterations * 131L)
     }
 
     "count signal transitions in profiling mode" in {
@@ -53,31 +51,16 @@ class BenchSpec extends BaseSpec {
     }
 
     "round-trip through the result line" in {
-      val m = ForkMeasurement(1234.5, 3, 393L, 7.5)
+      val m = ForkMeasurement(1234.5, 7.5)
       BenchFork.parseResult(BenchFork.formatResult(m)) must beEqualTo(m)
     }
   }
 
   "Bench.runForked" should {
     "aggregate fresh JVMs into a median and range" in {
-      // The fork classpath is this class's loader chain (project entries first) plus this JVM's
-      // java.class.path: in a forked test JVM the system loader is not a URLClassLoader, so the
-      // chain yields nothing and java.class.path — the full test classpath there — carries the
-      // project classes; inside sbt's JVM java.class.path holds sbt's own jars, so the loader
-      // chain comes first and sbt's entries can only add, never shadow, project classes.
-      def loaderUrls(cl: ClassLoader): Seq[java.net.URL] = cl match {
-        case null => Seq.empty
-        case u: java.net.URLClassLoader => u.getURLs.toSeq ++ loaderUrls(u.getParent)
-        case other => loaderUrls(other.getParent)
-      }
-      val classpath = (
-        loaderUrls(getClass.getClassLoader).map(u => java.nio.file.Paths.get(u.toURI).toString)
-          ++ sys.props("java.class.path").split(java.io.File.pathSeparator).toSeq
-      ).distinct.mkString(java.io.File.pathSeparator)
       val result = Bench.runForked(
         Sap1Workload,
-        Bench.Options(forks = Some(2), warmupSeconds = 0.05, measureSeconds = 0.1),
-        classpath
+        Bench.Options(forks = Some(2), warmupSeconds = 0.05, measureSeconds = 0.1)
       )
       result.forks.size must beEqualTo(2)
       result.medianNsPerEdge must be_>(0.0)
@@ -92,9 +75,9 @@ class BenchSpec extends BaseSpec {
       val r = WorkloadResult(
         "w",
         List(
-          ForkMeasurement(1000.0, 2, 262L, 0.0),
-          ForkMeasurement(1200.0, 2, 262L, 0.0),
-          ForkMeasurement(1100.0, 2, 262L, 0.0)
+          ForkMeasurement(1000.0, 0.0),
+          ForkMeasurement(1200.0, 0.0),
+          ForkMeasurement(1100.0, 0.0)
         )
       )
       r.medianNsPerEdge must beEqualTo(1100.0)
@@ -107,8 +90,8 @@ class BenchSpec extends BaseSpec {
   "Report" should {
     "format one row per workload with median and range" in {
       val results = List(
-        WorkloadResult("sap1", List(ForkMeasurement(1000.0, 2, 262L, 0.0), ForkMeasurement(1200.0, 2, 262L, 0.0))),
-        WorkloadResult("other", List(ForkMeasurement(500.0, 2, 200L, 0.0)))
+        WorkloadResult("sap1", List(ForkMeasurement(1000.0, 0.0), ForkMeasurement(1200.0, 0.0))),
+        WorkloadResult("other", List(ForkMeasurement(500.0, 0.0)))
       )
       val rendered = Report.rows(results, "2026-11-03", "abc1234")
       rendered must contain("| 2026-11-03 | abc1234 | sap1 | 2 | 1100.0 | 1000.0 | 1200.0 | 909091 |")
