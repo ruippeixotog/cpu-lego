@@ -18,6 +18,7 @@ class ComponentCreatorSpec extends BaseSpec with SequentialScenarios {
   val aoiCreatorFromHdl = ComponentCreator.fromVerilog(resourcePath("aoi.v"))
   val latchCreatorFromHdl = ComponentCreator.fromVerilog(resourcePath("dlatch.v"))
   val tristateCreatorFromHdl = ComponentCreator.fromVerilog(resourcePath("tristate.v"))
+  val tristateWideCreatorFromHdl = ComponentCreator.fromVerilog(resourcePath("tristate_wide.v"))
   val hierCreatorFromHdl = ComponentCreator.fromVerilog(resourcePath("hier.v"))
 
   def aoi(cc: ComponentCreator, a: Port, b: Port, c: Port, d: Port): Spec[Port] = {
@@ -192,6 +193,77 @@ class ComponentCreatorSpec extends BaseSpec with SequentialScenarios {
     }
   }
 
+  "A Verilog-generated multi-bit tri-state bus" should {
+    "drive every bus bit from the selected source" in {
+      val a: Ports = Vector.fill(4)(new Port())
+      val b: Ports = Vector.fill(4)(new Port())
+      val selA, selB = new Port()
+      val bus: Ports = Vector.fill(4)(new Port())
+      val (y, comp) = buildComponent {
+        val outs = tristateWideCreatorFromHdl.create(
+          "tristate_wide",
+          Map("a" -> a, "b" -> b, "sel_a" -> selA, "sel_b" -> selB, "bus" -> bus)
+        )
+        outs("y").asInstanceOf[Ports]
+      }
+
+      runPlan(
+        comp,
+        10 -> { _.set(a, Seq(true, false, true, false)).set(selA, true) },
+        30 -> { sim =>
+          sim.get(y) must beEqualTo(Vector(Some(true), Some(false), Some(true), Some(false)))
+        },
+        40 -> { _.set(selA, false) },
+        60 -> { sim => sim.get(y) must beEqualTo(Vector.fill(4)(None)) },
+        70 -> { _.set(b, Seq(false, false, true, true)).set(selB, true) },
+        90 -> { sim =>
+          sim.get(y) must beEqualTo(Vector(Some(false), Some(false), Some(true), Some(true)))
+        }
+      )
+    }
+
+    "import a directly instantiated $_AND_ cell" in forAll { (a: LogicLevel, b: LogicLevel) =>
+      val (y, sim) = buildAndRun {
+        val outs = tristateWideCreatorFromHdl.create("andgate", Map("a" -> a, "b" -> b))
+        outs("y").asInstanceOf[Port]
+      }
+      sim.get(y) must beSome(a.toBool && b.toBool)
+    }
+  }
+
+  "Registered netnames" should {
+    "keep each net's declared width and bit order under aliasing" in {
+      val design = Design(
+        "test",
+        Map(
+          "m" -> Design.Module(
+            Map.empty,
+            Map("y" -> Design.Port(Design.Direction.Output, Vector(10))),
+            Map.empty,
+            Map(
+              "data" -> Design.Net(0, Vector(13, 12, 11, 10, 23, 22, 21, 20), Map.empty),
+              "ctrl" -> Design.Net(0, Vector(13, 12, 11, 10), Map.empty),
+              "data_alias" -> Design.Net(0, Vector(99), Map("hdlname" -> "data")),
+              "b13" -> Design.Net(0, Vector(13), Map.empty),
+              "b10" -> Design.Net(0, Vector(10), Map.empty),
+              "hidden" -> Design.Net(1, Vector(77), Map.empty)
+            )
+          )
+        )
+      )
+      val (_, comp) = buildComponent {
+        ComponentCreator(design).create("m", Map.empty)
+      }
+      val idx = simulator.Index(comp.asInstanceOf[CompositeComponent])
+      idx.buses("data").length must beEqualTo(8)
+      idx.buses("ctrl") must beEqualTo(idx.buses("data").take(4))
+      idx.ports("b13") must beEqualTo(idx.buses("data").head)
+      idx.ports("b10") must beEqualTo(idx.buses("data")(3))
+      idx.ports.keys must not(contain("hidden"))
+      idx.buses.keys must not(contain("hidden"))
+    }
+  }
+
   "A Verilog-generated hierarchical design" should {
     "keep submodule instances as named subcomponents with RTL netnames" in {
       val a, b = new Port()
@@ -209,6 +281,21 @@ class ComponentCreatorSpec extends BaseSpec with SequentialScenarios {
       idx.ports.keys must contain("u1.internal_net")
       // ...while hidden (auto-generated) netnames are skipped: no port is named like one
       idx.ports.keys.forall(!_.split('.').last.startsWith("$")) must beTrue
+    }
+  }
+
+  "An imported VM80A" should {
+    "register RTL register names" in {
+      // The names create registers, checked on the imported design.
+      val creator = ComponentCreator.fromVerilog(
+        Path.of("src/main/verilog/vm80a/org/rtl/vm80a.v")
+      )
+      val top = ComponentCreator.visibleNets(creator.design.modules("vm80a")).toMap
+      val core = ComponentCreator.visibleNets(creator.design.modules("vm80a_core")).toMap
+      top.keys must contain("f1_core")
+      top.keys must contain("f2_core")
+      core("acc").length must beEqualTo(8)
+      core("c").length must beEqualTo(8)
     }
   }
 }

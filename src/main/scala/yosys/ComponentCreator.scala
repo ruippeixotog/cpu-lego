@@ -17,24 +17,13 @@ case class ComponentCreator(design: Design) {
     val module = design.modules(moduleName)
     val portReg = mutable.Map[Int | String, Port]("0" -> Low, "1" -> High)
 
-    // Visible netnames by bit, for debuggable names in the built component. The display name prefers
-    // the `hdlname` attribute when present; hidden names (hide_name: 1) are skipped. Sorted by net
-    // name for determinism; the first display name wins when several nets alias the same bits.
-    val netNamesByBit: Map[Int, String] = {
-      val byBit = mutable.Map[Int, String]()
-      val seenNames = mutable.Set[String]()
-      module.netnames.toList.sortBy(_._1).foreach { case (name, net) =>
-        if (net.hideName != 1 && net.bits.forall(_.isInstanceOf[Int])) {
-          val display = net.attributes.get("hdlname").getOrElse(name)
-          if (seenNames.add(display))
-            net.bits.foreach {
-              case bit: Int => byBit.getOrElseUpdate(bit, display)
-              case _ => // unreachable: filtered above
-            }
-        }
+    val visibleNets = ComponentCreator.visibleNets(module)
+
+    // First visible net naming a bit wins, for debuggable wire-port names.
+    val netNamesByBit: Map[Int, String] =
+      visibleNets.foldLeft(Map.empty[Int, String]) { case (byBit, (name, bits)) =>
+        bits.foldLeft(byBit)((acc, bit) => if (acc.contains(bit)) acc else acc + (bit -> name))
       }
-      byBit.toMap
-    }
 
     // Wire port for a net bit, named from the netnames when the bit has a visible name.
     def netPort(bit: Int | String): Port =
@@ -48,17 +37,14 @@ case class ComponentCreator(design: Design) {
       )
 
     // Register visible nets as named ports (no direction: they are internal, not boundary), so the
-    // Index and future fault/lint reports show RTL-meaningful names. Boundary ports registered below
-    // take precedence on name collisions.
-    netNamesByBit.toList
-      .groupBy(_._2)
-      .toList
-      .sortBy(_._1)
-      .foreach { case (name, bits) =>
-        val ports = bits.map(_._1).sorted.map(netPort)
-        if (ports.length == 1) env.register(name, ports.head, None)
-        else env.register(name, ports.toVector, None)
-      }
+    // Index and future fault/lint reports show RTL-meaningful names. Each bus keeps its netname's
+    // declared width and bit order, aliases included. Boundary ports registered below take
+    // precedence on name collisions.
+    visibleNets.foreach { case (name, bits) =>
+      val ports = bits.map(netPort)
+      if (ports.length == 1) env.register(name, ports.head, None)
+      else env.register(name, ports, None)
+    }
 
     inPorts.foreach { case (name, p) =>
       val dir = module.ports(name).direction match {
@@ -185,10 +171,16 @@ case class ComponentCreator(design: Design) {
         Map("Y" -> orNot(inPort("A"), inPort("B")))
       case "$_SR_PP_" =>
         Map("Q" -> norLatch(inPort("S"), inPort("R"))._1)
-      case "$_TBUF_" | "$tribuf" =>
+      case "$_TBUF_" =>
         // Tri-state buffer: several TBUFs driving one net form a normal shared bus, which the
         // wire group resolves (at most one driver enabled at a time).
         Map("Y" -> switch(inPort("A"), inPort("E")))
+      case "$tribuf" =>
+        // WIDTH-bit tri-state buffer: one switch per A/Y bit pair, sharing E.
+        inPorts("A") match {
+          case a: Port => Map("Y" -> switch(a, inPort("E")))
+          case a: Ports => Map("Y" -> a.map(switch(_, inPort("E"))))
+        }
       case "$_DFF_P_" =>
         Map("Q" -> dLatch(inPort("D"), inPort("C"))._1)
       case "$_DFFSR_PNN_" =>
@@ -224,16 +216,45 @@ case class ComponentCreator(design: Design) {
 
 object ComponentCreator {
 
-  /** Port directions for cell types whose JSON omits `port_directions` (e.g. `$_TBUF_` instantiated directly in Verilog
-    * rather than produced by techmap). Unknown types map to empty, and the caller fails clearly when it looks up a
-    * missing port.
+  /** The module's visible nets as (display name, bits) pairs, in the order `create` registers them: sorted by net name
+    * for determinism, hidden names (`hide_name: 1`) skipped, the display name preferring the `hdlname` attribute, and
+    * only the first net of each display name kept. Bits keep the netname's declared order.
     */
-  private def knownPortDirections(cellType: String): Map[String, Design.Direction] =
+  private[yosys] def visibleNets(module: Design.Module): List[(String, Vector[Int])] = {
+    val seenNames = mutable.Set[String]()
+    module.netnames.toList.sortBy(_._1).flatMap { case (name, net) =>
+      val display = net.attributes.get("hdlname").getOrElse(name)
+      if (net.hideName != 1 && net.bits.forall(_.isInstanceOf[Int]) && seenNames.add(display))
+        Some(display -> net.bits.collect { case bit: Int => bit })
+      else None
+    }
+  }
+
+  /** Port directions for the cell types `createFromType` maps, whose JSON omits `port_directions` when instantiated
+    * directly in Verilog rather than produced by techmap (e.g. `$_TBUF_`). Unknown types map to empty, and
+    * `createFromType` then throws naming the type.
+    */
+  private def knownPortDirections(cellType: String): Map[String, Design.Direction] = {
+    def dirs(ins: String, outs: String): Map[String, Design.Direction] =
+      ins.map(c => c.toString -> Design.Direction.Input).toMap ++
+        outs.map(c => c.toString -> Design.Direction.Output)
     cellType.stripPrefix("\\") match {
-      case "$_TBUF_" | "$tribuf" =>
-        Map("A" -> Design.Direction.Input, "E" -> Design.Direction.Input, "Y" -> Design.Direction.Output)
+      case "$_AND_" | "$_ANDNOT_" | "$_NAND_" | "$_NOR_" | "$_OR_" | "$_ORNOT_" | "$_XNOR_" | "$_XOR_" =>
+        dirs("AB", "Y")
+      case "$_AOI3_" | "$_OAI3_" => dirs("ABC", "Y")
+      case "$_AOI4_" | "$_OAI4_" => dirs("ABCD", "Y")
+      case "$_BUF_" | "$_NOT_" => dirs("A", "Y")
+      case "$_MUX_" | "$_NMUX_" => dirs("ABS", "Y")
+      case "$_MUX4_" => dirs("ABCDST", "Y")
+      case "$_MUX8_" => dirs("ABCDEFGHSTU", "Y")
+      case "$_MUX16_" => dirs("ABCDEFGHIJKLMNOPSTUV", "Y")
+      case "$_SR_PP_" => dirs("SR", "Q")
+      case "$_TBUF_" | "$tribuf" => dirs("AE", "Y")
+      case "$_DFF_P_" => dirs("DC", "Q")
+      case "$_DFFSR_PNN_" => dirs("DCRS", "Q")
       case _ => Map.empty
     }
+  }
 
   def fromVerilog(vFile: Path): ComponentCreator = {
     val tmpDir = Files.createTempDirectory("cpu-lego")
