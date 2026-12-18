@@ -51,7 +51,7 @@ Some tests need data files that are too large to vendor in the repo — e.g. the
 - if `$CPU_LEGO_ASSETS/<name>` already exists it is used as-is, so a file you drop in by hand always wins;
 - otherwise the file is fetched once from its URL and cached there.
 
-The default cache directory is `~/.cache/cpu-lego`; set `$CPU_LEGO_ASSETS` to override it. When an asset cannot be obtained (no network, fetch failed), the tests that need it skip with a clear message instead of failing. In restricted environments, pre-populate the cache directory by hand (e.g. with curl) and the tests will pick the files up without any download.
+The default cache directory is `~/.cache/cpu-lego`; set `$CPU_LEGO_ASSETS` to override it. When an asset cannot be obtained (no network, fetch failed), the tests that need it skip with a clear message instead of failing — except in CI, which sets `CPU_LEGO_ASSETS_REQUIRED=1` so an unavailable asset fails the build there. In restricted environments, pre-populate the cache directory by hand (e.g. with curl) and the tests will pick the files up without any download.
 
 The SingleStepTests suites run sampled by default (every 32nd test per opcode); set `CPU_LEGO_SINGLESTEP_FULL=1` to run the full set.
 
