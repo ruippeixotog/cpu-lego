@@ -263,9 +263,9 @@ class LiveSim(
     */
   def achievedTicksPerSecond: Double = achievedTicksPerSecondValue
 
-  /** How far the simulation currently lags behind the wall clock, in milliseconds: wall time elapsed since the pacing
-    * anchor minus sim time elapsed since the anchor. Bounded by [[maxCatchUp]]: when the lag would exceed it, the
-    * pacing anchor is rebased instead. For host apps only — see [[achievedTicksPerSecond]].
+  /** How far the simulation currently lags behind the wall clock, in milliseconds, measured after each pacing quantum's
+    * advance: ~zero when keeping up. When the lag grows past [[maxCatchUp]] the pacing anchor is rebased, dropping the
+    * debt. For host apps only — see [[achievedTicksPerSecond]].
     */
   def lagMs: Double = lagMsValue
 
@@ -284,28 +284,29 @@ class LiveSim(
     var haveRateSample = false
     while (running.get() && generation.get() == gen) {
       val now = nanoTime()
-      // How far the simulation lags behind the wall clock: wall time elapsed since the pacing anchor minus sim time
-      // elapsed since the anchor. Normally ~zero; a stall (GC, debugger, laptop sleep) or an engine slower than real
-      // time lets it grow. (Double: the tick-to-nanos product can exceed Long range over very long runs, and the
-      // comparison against maxCatchUp needs none of that precision.)
+      // How far the simulation lags behind the wall clock before this quantum's advance: wall time elapsed since the
+      // pacing anchor minus sim time elapsed since the anchor. In steady state this is one poll quantum — the advance
+      // this iteration is about to make — so the catch-up bound applies to the debt beyond the quantum: a stall (GC,
+      // debugger, laptop sleep) or an engine slower than real time lets that grow. (Double: the tick-to-nanos
+      // product can exceed Long range over very long runs, and the comparison against maxCatchUp needs none of that
+      // precision.)
       val debtMs = (now - anchorNanos) / 1000000.0 - (engine.tick - anchorTick) * 1000.0 / ticksPerSecond
-      if (debtMs > maxCatchUpMs) {
-        // The simulation fell more than maxCatchUp behind the wall clock. Rebase the pacing anchor onto the current
-        // tick and time, dropping the debt: the simulation resumes at the configured rate from now instead of
-        // fast-forwarding to catch up.
+      if (debtMs > maxCatchUpMs + QuantumMillis) {
+        // The simulation fell more than maxCatchUp behind the wall clock, beyond the quantum this iteration would
+        // have advanced anyway. Rebase the pacing anchor onto the current tick and time, dropping the debt: the
+        // simulation resumes at the configured rate from now instead of fast-forwarding to catch up.
         anchorTick = engine.tick
         anchorNanos = now
         rebaseCountValue.incrementAndGet()
-        lagMsValue = 0.0
-      } else {
-        // The engine cannot run past the pacing deadline, so the debt is never negative here; the max guards float
-        // noise. Bounded by maxCatchUp: the rebase above fired if it would exceed it.
-        lagMsValue = math.max(0.0, debtMs)
       }
       val deadline = anchorTick + saturatingTicks(now - anchorNanos, ticksPerSecond)
       drain(anchorTick, anchorNanos)
       engine.runTo(deadline)
       pollEngineFaults()
+      // Lag after advancing to the deadline: ~zero when keeping up, however small maxCatchUp is. The max guards
+      // float noise and stamped drives landing past the deadline.
+      lagMsValue =
+        math.max(0.0, (nanoTime() - anchorNanos) / 1000000.0 - (engine.tick - anchorTick) * 1000.0 / ticksPerSecond)
       // Pacing diagnostics, simulation thread only.
       val dtNanos = now - prevNanos
       val dTicks = engine.tick - prevTick

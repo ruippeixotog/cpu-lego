@@ -88,6 +88,28 @@ class LiveSimSpec extends BaseSpec {
       } finally sim.stop()
     }
 
+    "pace with maxCatchUp below the poll quantum" in {
+      val fakeNanos = new AtomicLong(0L)
+      val engine = new StubEngine
+      // 1 ms of tolerated debt, below the 5 ms poll quantum: the quantum the pacing itself creates must not count
+      // against the bound, or every iteration would rebase and the simulation would never advance.
+      val sim =
+        new LiveSim(() => engine, ticksPerSecond = 1000, maxCatchUp = 1.millis, nanoTime = () => fakeNanos.get())
+      sim.start()
+      try {
+        Thread.sleep(200) // let the loop spin up; the frozen clock means no rebase is possible
+        // pace 200 ms of fake wall time in quantum-sized steps
+        for (_ <- 1 to 40) {
+          val target = engine.tick + 5
+          fakeNanos.addAndGet(5000000L)
+          waitFor()(if (engine.tick >= target) Some(()) else None)
+        }
+        engine.tick must beEqualTo(200L)
+        sim.rebaseCount must beEqualTo(0)
+        sim.lagMs must be_<(1.0)
+      } finally sim.stop()
+    }
+
     "report the achieved tick rate" in {
       val fakeNanos = new AtomicLong(0L)
       val engine = new StubEngine
@@ -102,6 +124,14 @@ class LiveSimSpec extends BaseSpec {
           waitFor()(if (engine.tick >= target) Some(()) else None)
         }
         sim.achievedTicksPerSecond must beBetween(900.0, 1100.0)
+
+        // Step change: a 500 ms stall rebases, so that sample's instant rate is 0. The ~1 s EWMA window must smooth
+        // it — the reported rate drops partway (alpha = 0.5 for a 500 ms sample), neither collapsing to the instant
+        // rate nor ignoring the sample.
+        fakeNanos.addAndGet(500000000L)
+        waitFor()(if (sim.rebaseCount == 1) Some(()) else None)
+        waitFor()(if (sim.achievedTicksPerSecond < 700.0) Some(()) else None)
+        sim.achievedTicksPerSecond must beBetween(300.0, 700.0)
       } finally sim.stop()
     }
 
