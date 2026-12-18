@@ -21,21 +21,38 @@ object ExternalAssets {
   /** Returns the local path of the cached asset `name`, fetching it from `url` and caching it on first use. Returns
     * [[Left]] with the cause when the asset is not cached and cannot be fetched.
     */
-  def fetch(name: String, url: String): Either[String, Path] = {
-    val target = cacheDir.resolve(name)
+  def fetch(name: String, url: String): Either[String, Path] =
+    fetch(name, url, cacheDir)
+
+  private[util] def fetch(
+      name: String,
+      url: String,
+      dir: Path,
+      connectTimeoutMs: Int = 10000,
+      readTimeoutMs: Int = 30000
+  ): Either[String, Path] = {
+    val target = dir.resolve(name)
     if (Files.isRegularFile(target)) {
       Right(target)
     } else {
-      download(url, target)
+      download(url, target, connectTimeoutMs, readTimeoutMs)
     }
   }
 
-  private def download(url: String, target: Path): Either[String, Path] = {
+  private def download(
+      url: String,
+      target: Path,
+      connectTimeoutMs: Int,
+      readTimeoutMs: Int
+  ): Either[String, Path] = {
     try {
       Files.createDirectories(target.getParent)
       val tmp = Files.createTempFile(target.getParent, target.getFileName.toString, ".tmp")
       try {
-        val in = new java.net.URI(url).toURL.openStream()
+        val connection = new java.net.URI(url).toURL.openConnection()
+        connection.setConnectTimeout(connectTimeoutMs)
+        connection.setReadTimeout(readTimeoutMs)
+        val in = connection.getInputStream
         try {
           Files.copy(in, tmp, StandardCopyOption.REPLACE_EXISTING)
         } finally {
