@@ -15,7 +15,7 @@ import util.Implicits.*
   * addressed word onto the data bus; otherwise it releases the bus. Words with a floating address or data bit are never
   * written, and a floating address is never driven.
   */
-class RamDevice(addr: Bus, data: Bus, we: Port, ce: Port) extends Device {
+class RamDevice(addr: Ports, data: Ports, we: Port, ce: Port) extends Device {
   private val mem = Array.fill(1 << addr.length)(0)
 
   def onAttach(ctx: DeviceContext): Unit = {
@@ -41,7 +41,7 @@ class RamDevice(addr: Bus, data: Bus, we: Port, ce: Port) extends Device {
   * would see. The program counter is disconnected from the bus while programming: it would otherwise drive the bus
   * against the programmer. Execution with programming off is unchanged.
   */
-def sap1WithRamPorts(clkSig: Port, clr: Port, ramIn: Input): Spec[(Port, Bus, Bus, Bus, Port)] = newSpec {
+def sap1WithRamPorts(clkSig: Port, clr: Port, ramIn: Input): Spec[(Port, Bus[8], Bus[4], Bus[8], Port)] = newSpec {
   val bus = newBus(8)
 
   val instr = newBus(4)
@@ -94,7 +94,7 @@ class RamDeviceSap1Spec extends BaseSpec {
   /** Functional harness for the device SAP-1: program the RAM device and toggle the clock to quiescence until the
     * program halts. Mirrors the gate-level harness, with the RAM device attached from power-on.
     */
-  private def runDeviceSap1(prog: List[MemEntry]): (GateProcessor, Bus) = {
+  private def runDeviceSap1(prog: List[MemEntry]): (GateProcessor, Bus[8]) = {
     val ramIn = {
       val progP, write = newPort()
       val addr = newBus(4)
@@ -137,7 +137,7 @@ class RamDeviceSap1Spec extends BaseSpec {
         case Nil =>
           // Release the programmer's data bus: its ports share the system bus group, so leaving them driven
           // would contend with the RAM device on every read during execution.
-          ramIn.data.foldLeft(sim.set(ramIn.prog, false)) { (s, p) => s.unset(p) }.run()
+          ramIn.data.ports.foldLeft(sim.set(ramIn.prog, false)) { (s, p) => s.unset(p) }.run()
       }
 
     var sim = load(

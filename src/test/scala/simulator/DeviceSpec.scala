@@ -31,21 +31,31 @@ class DeviceSpec extends BaseSpec {
       seen.toList must beEqualTo(List(Some(true), Some(false), None))
     }
 
-    "run callbacks after the batch, seeing post-batch values only" in {
+    "run callbacks after the tick, seeing post-tick values only" in {
       val seen = ListBuffer.empty[Option[Boolean]]
       val p = new Port
       val dev = recordingDevice(ctx => ctx.onChange(p)(seen += ctx.read(p)))
-      // Both drives land in one batch: mid-batch the port is true, post-batch it is false.
+      // Both drives land in one tick: mid-tick the port is true, post-tick it is false.
       val sim = emptyProcessor.attach(dev).set(p, true).set(p, false).run()
       seen.toList must beEqualTo(List(Some(false)))
     }
 
-    "fire each registration at most once per batch" in {
+    "fire each registration at most once per tick" in {
       val seen = ListBuffer.empty[String]
       val a, b = new Port
       val dev = recordingDevice(ctx => ctx.onChange(a, b)(seen += "fired"))
       val sim = emptyProcessor.attach(dev).set(a, true).set(b, true).run()
       seen.toList must beEqualTo(List("fired"))
+    }
+
+    "run callbacks once per tick, after zero-delay events of the same tick" in {
+      val seen = ListBuffer.empty[Option[Boolean]]
+      val in, out, en = new Port
+      val circuit = Circuit(List(Switch(in, out, en)), Nil)
+      val dev = recordingDevice(ctx => ctx.onChange(en, out)(seen += ctx.read(out)))
+      val settled = GateProcessor.setup(circuit, Config.default, Map.empty).set(in, true).set(en, false).run()
+      settled.attach(dev).set(en, true).run()
+      seen.toList must beEqualTo(List(Some(true)))
     }
 
     "run callbacks in attach order, then registration order" in {
@@ -138,6 +148,33 @@ class DeviceSpec extends BaseSpec {
       sim.faults must contain(beLike { case Fault.Contention(_, values) =>
         values.sorted must beEqualTo(List(false, true))
       })
+    }
+
+    "report contention between a device and a gate driving the same port" in {
+      val x, y, o = new Port
+      val dev = recordingDevice(ctx => ctx.drive(o, Some(true), 1))
+      val sim = GateProcessor
+        .setup(Circuit(List(NAND(x, y, o)), Nil), Config.default, Map.empty)
+        .attach(dev)
+        .set(x, true)
+        .set(y, true)
+        .runTo(60)
+      sim.get(o) must beNone
+      sim.faults must contain(beLike { case Fault.Contention(_, values) =>
+        values.sorted must beEqualTo(List(false, true))
+      })
+    }
+
+    "report contention between two devices driving the same port" in {
+      val p = new Port
+      val first = recordingDevice(ctx => ctx.drive(p, Some(true), 1))
+      val second = recordingDevice(ctx => ctx.drive(p, Some(false), 1))
+      val sim = emptyProcessor.attach(first).attach(second).runTo(60)
+      sim.get(p) must beNone
+      sim.faults must contain(beLike { case Fault.Contention(_, values) =>
+        values.sorted must beEqualTo(List(false, true))
+      })
+      sim.detach(second).get(p) must beSome(true)
     }
 
     "read buses bit by bit, marking floating ports" in {
