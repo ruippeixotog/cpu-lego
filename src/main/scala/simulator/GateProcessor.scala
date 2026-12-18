@@ -11,7 +11,7 @@ object GateProcessor {
 
   enum Event {
     case PortChange(port: Port, value: Option[Boolean])
-    case DeviceDrive(device: Device, port: Port, value: Option[Boolean])
+    case DeviceDrive(ctx: DeviceContextImpl, port: Port, value: Option[Boolean])
     case PortGroupDrive(group: PortGroup)
     case PortGroupCheck(group: PortGroup)
   }
@@ -93,10 +93,11 @@ final case class GateProcessor(
     val faults: Vector[Fault] = Vector.empty,
     /** Attached devices, in attach order. A device's context travels with its entry. */
     val devices: Vector[DeviceEntry] = Vector.empty,
-    /** Pins currently driven by devices, indexed by port: the devices driving each port and their values. Ports no
-      * device drives are absent, so reading a port stays a map lookup.
+    /** Pins currently driven by devices, indexed by port: each driving device's context and its value. Keyed by
+      * context, whose equality is identity, so equal devices remain distinct drivers. Ports no device drives are
+      * absent, so reading a port stays a map lookup.
       */
-    private val deviceDrives: Map[Port, Map[Device, Boolean]] = Map.empty
+    private val deviceDrives: Map[Port, Map[DeviceContextImpl, Boolean]] = Map.empty
 ) extends EngineState {
 
   private def schedule(after: Long, ev: GateProcessor.Event): GateProcessor =
@@ -233,48 +234,55 @@ final case class GateProcessor(
     * groups re-resolve after the wire delay, and no synthetic callbacks fire for the release itself.
     */
   def detach(device: Device): GateProcessor =
-    if (!devices.exists(_.device eq device)) this
-    else {
-      val noPending = copy(events = events.flatMap { case (tick, evs) =>
-        val kept = evs.filterNot {
-          case DeviceDrive(d, _, _) => d eq device
-          case _ => false
+    devices.find(_.device eq device) match {
+      case None => this
+      case Some(entry) =>
+        val ctx = entry.ctx
+        val noPending = copy(events = events.flatMap { case (tick, evs) =>
+          val kept = evs.filterNot {
+            case DeviceDrive(c, _, _) => c eq ctx
+            case _ => false
+          }
+          if (kept.nonEmpty) Some(tick -> kept) else None
+        })
+        val drivenPorts = deviceDrives.collect { case (port, drives) if drives.contains(ctx) => port }
+        val remainingDrives = drivenPorts.foldLeft(deviceDrives) { (drives, port) =>
+          val remaining = drives(port) - ctx
+          if (remaining.isEmpty) drives - port else drives + ((port, remaining))
         }
-        if (kept.nonEmpty) Some(tick -> kept) else None
-      })
-      val drivenPorts = deviceDrives.collect { case (port, drives) if drives.contains(device) => port }
-      val remainingDrives = drivenPorts.foldLeft(deviceDrives) { (drives, port) =>
-        val remaining = drives(port) - device
-        if (remaining.isEmpty) drives - port else drives + ((port, remaining))
-      }
-      val removed = noPending.copy(
-        devices = noPending.devices.filterNot(_.device eq device),
-        deviceDrives = remainingDrives
-      )
-      val released = drivenPorts
-        .map(c.groupOf)
-        .toSet
-        .foldLeft(removed) { (s, group) => s.schedule(conf.wireDelay, PortGroupDrive(group)) }
-      device.onDetach()
-      released
+        val removed = noPending.copy(
+          devices = noPending.devices.filterNot(_.device eq device),
+          deviceDrives = remainingDrives
+        )
+        val released = drivenPorts
+          .map(c.groupOf)
+          .toSet
+          .foldLeft(removed) { (s, group) => s.schedule(conf.wireDelay, PortGroupDrive(group)) }
+        device.onDetach()
+        released
     }
 
   /** Schedule a device drive, cancelling the device's pending drives of the same pin scheduled at or after the new
     * drive's time (inertial drives). Called only through a [[DeviceContext]], which enforces `delay >= 1`.
     */
-  private[simulator] def driveDevice(device: Device, port: Port, value: Option[Boolean], delay: Int): GateProcessor = {
+  private[simulator] def driveDevice(
+      ctx: DeviceContextImpl,
+      port: Port,
+      value: Option[Boolean],
+      delay: Int
+  ): GateProcessor = {
     val target = t + delay
     val pruned = events.flatMap { case (tick, evs) =>
       if (tick < target) Some(tick -> evs)
       else {
         val kept = evs.filterNot {
-          case DeviceDrive(d, p, _) => (d eq device) && (p eq port)
+          case DeviceDrive(c, p, _) => (c eq ctx) && (p eq port)
           case _ => false
         }
         if (kept.nonEmpty) Some(tick -> kept) else None
       }
     }
-    copy(events = pruned).schedule(delay, DeviceDrive(device, port, value))
+    copy(events = pruned).schedule(delay, DeviceDrive(ctx, port, value))
   }
 
   private def processEvents(evs: Seq[GateProcessor.Event]): GateProcessor =
@@ -284,8 +292,8 @@ final case class GateProcessor(
     case PortChange(port, newValue) =>
       applyPortChange(port, newValue)
 
-    case DeviceDrive(device, port, newValue) =>
-      applyDeviceDrive(device, port, newValue)
+    case DeviceDrive(ctx, port, newValue) =>
+      applyDeviceDrive(ctx, port, newValue)
 
     case PortGroupDrive(group) =>
       val (sim1, newValue) = groupDrivenValues(group) match {
@@ -335,15 +343,15 @@ final case class GateProcessor(
     * wire delay. A drive to the value the device already drives is a no-op. Pending drives of a detached device are
     * cancelled at detach, so the device is always attached here.
     */
-  private def applyDeviceDrive(device: Device, port: Port, newValue: Option[Boolean]): GateProcessor = {
+  private def applyDeviceDrive(ctx: DeviceContextImpl, port: Port, newValue: Option[Boolean]): GateProcessor = {
     val drives = deviceDrives.getOrElse(port, Map.empty)
-    if (drives.get(device) == newValue) this
+    if (drives.get(ctx) == newValue) this
     else {
       val updated =
         newValue match {
-          case Some(v) => deviceDrives + ((port, drives + ((device, v))))
+          case Some(v) => deviceDrives + ((port, drives + ((ctx, v))))
           case None =>
-            val remaining = drives - device
+            val remaining = drives - ctx
             if (remaining.isEmpty) deviceDrives - port else deviceDrives + ((port, remaining))
         }
       copy(deviceDrives = updated)

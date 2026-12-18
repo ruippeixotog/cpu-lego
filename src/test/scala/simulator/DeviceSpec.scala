@@ -177,6 +177,24 @@ class DeviceSpec extends BaseSpec {
       sim.detach(second).get(p) must beSome(true)
     }
 
+    "treat equal case-class devices as distinct drivers" in {
+      val p = new Port
+      case class Driver(pin: Port) extends Device {
+        var value = true
+        def onAttach(ctx: DeviceContext): Unit = ctx.drive(pin, Some(value), 1)
+      }
+      val first = Driver(p)
+      val second = Driver(p)
+      second.value = false
+      first must beEqualTo(second)
+      val sim = emptyProcessor.attach(first).attach(second).runTo(60)
+      sim.get(p) must beNone
+      sim.faults must contain(beLike { case Fault.Contention(_, values) =>
+        values.sorted must beEqualTo(List(false, true))
+      })
+      sim.detach(second).get(p) must beSome(true)
+    }
+
     "read buses bit by bit, marking floating ports" in {
       val seen = ListBuffer.empty[(Long, Long)]
       val bus = Vector(new Port, new Port, new Port)

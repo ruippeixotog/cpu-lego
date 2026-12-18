@@ -168,7 +168,7 @@ private[simulator] final class DeviceContextImpl(val device: Device) extends Dev
 
   def drive(port: Port, value: Option[Boolean], delay: Int = 1): Unit = {
     require(delay >= 1, "delay must be >= 1")
-    current = current.driveDevice(device, port, value, delay)
+    current = current.driveDevice(this, port, value, delay)
   }
 
   def driveBits(bus: Ports, bits: Long, delay: Int = 1): Unit = {
