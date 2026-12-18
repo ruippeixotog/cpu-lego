@@ -23,6 +23,7 @@ class RamDevice(addr: Ports, data: Ports, we: Port, ce: Port) extends Device {
     ctx.onChange(data*)(respond(ctx))
     ctx.onChange(we)(respond(ctx))
     ctx.onChange(ce)(respond(ctx))
+    respond(ctx)
   }
 
   private def respond(ctx: DeviceContext): Unit =
@@ -88,6 +89,44 @@ class RamDeviceSap1Spec extends BaseSpec {
     "run the demo program to out = 22" in {
       val (sim, out) = runDeviceSap1(prog)
       sim.get(out).sequence.map(_.toSignedInt) must beEqualTo(Some(22))
+    }
+  }
+
+  "A RAM device" should {
+
+    "write the word when attached with we already high" in {
+      val addr = Vector(new Port, new Port)
+      val data = Vector.fill(8)(new Port)
+      val we, ce = new Port
+      val ram = new RamDevice(addr, data, we, ce)
+      val attached = GateProcessor
+        .setup(Circuit(Nil, Nil), Config.default, Map.empty)
+        .set(addr, 1.toBoolVec(2))
+        .set(data, 42.toBoolVec(8))
+        .set(we, true)
+        .set(ce, false)
+        .run()
+        .attach(ram)
+        .run()
+      val released = data.foldLeft(attached)((s, p) => s.unset(p)).run()
+      val read = released.set(we, false).set(ce, true).run()
+      read.get(data).sequence.map(_.toInt) must beEqualTo(Some(42))
+    }
+
+    "drive the bus when attached with ce already high" in {
+      val addr = Vector(new Port, new Port)
+      val data = Vector.fill(8)(new Port)
+      val we, ce = new Port
+      val ram = new RamDevice(addr, data, we, ce)
+      val attached = GateProcessor
+        .setup(Circuit(Nil, Nil), Config.default, Map.empty)
+        .set(addr, 1.toBoolVec(2))
+        .set(we, false)
+        .set(ce, true)
+        .run()
+        .attach(ram)
+        .run()
+      attached.get(data).sequence.map(_.toInt) must beEqualTo(Some(0))
     }
   }
 
