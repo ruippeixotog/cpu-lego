@@ -28,13 +28,30 @@ class RamDevice(addr: Ports, data: Ports, we: Port, ce: Port) extends Device {
 
   private def respond(ctx: DeviceContext): Unit =
     if (ctx.read(we) == Some(true)) {
-      if (ctx.floatingMask(addr) == 0 && ctx.floatingMask(data) == 0)
-        mem(ctx.readBits(addr).toInt) = ctx.readBits(data).toInt
-      ctx.release(data, 1)
+      for {
+        address <- readWord(ctx, addr)
+        word <- readWord(ctx, data)
+      } mem(address) = word
+      releaseData(ctx)
     } else if (ctx.read(ce) == Some(true)) {
-      if (ctx.floatingMask(addr) == 0) ctx.driveBits(data, mem(ctx.readBits(addr).toInt))
-      else ctx.release(data, 1)
-    } else ctx.release(data, 1)
+      readWord(ctx, addr) match {
+        case Some(address) =>
+          data.zipWithIndex.foreach { case (port, i) => ctx.drive(port, Some(((mem(address) >> i) & 1) == 1)) }
+        case None => releaseData(ctx)
+      }
+    } else releaseData(ctx)
+
+  /** The bus value, bit `i` from bus port `i`, or `None` when any port floats. */
+  private def readWord(ctx: DeviceContext, bus: Ports): Option[Int] =
+    bus.zipWithIndex.foldLeft(Option(0)) { case (acc, (port, i)) =>
+      for {
+        value <- acc
+        bit <- ctx.read(port)
+      } yield if (bit) value | (1 << i) else value
+    }
+
+  private def releaseData(ctx: DeviceContext): Unit =
+    data.foreach(port => ctx.release(port))
 }
 
 /** The SAP-1 with its gate-level RAM replaced by exposed RAM-side ports: the address bus, the system bus, and the RAM

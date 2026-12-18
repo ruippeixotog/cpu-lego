@@ -195,28 +195,6 @@ class DeviceSpec extends BaseSpec {
       sim.detach(second).get(p) must beSome(true)
     }
 
-    "read buses bit by bit, marking floating ports" in {
-      val seen = ListBuffer.empty[(Long, Long)]
-      val bus = Vector(new Port, new Port, new Port)
-      val dev = recordingDevice(ctx => seen += ((ctx.readBits(bus), ctx.floatingMask(bus))))
-      val sim = emptyProcessor.set(bus(0), true).set(bus(1), false).run().attach(dev)
-      seen.toList must beEqualTo(List((1L, 4L)))
-    }
-
-    "drive buses with and without a mask" in {
-      val in, bus0, bus1, bus2 = new Port
-      val bus = Vector(bus0, bus1, bus2)
-      val dev = recordingDevice(ctx => {
-        ctx.onRise(in)(ctx.driveBits(bus, 7L, 1))
-        ctx.onFall(in)(ctx.driveBits(bus, 7L, 5L, 1))
-      })
-      val sim = emptyProcessor.attach(dev).set(in, false).runTo(0).set(in, true).runTo(1)
-      sim.get(bus) must beEqualTo(Vector(Some(true), Some(true), Some(true)))
-      val sim2 = sim.set(in, false).runTo(2)
-      // The masked release lands at tick 2; the group re-resolves a wire delay later.
-      sim2.runTo(3).get(bus) must beEqualTo(Vector(Some(true), None, Some(true)))
-    }
-
     "release driven pins on detach, running onDetach once" in {
       val detached = ListBuffer.empty[String]
       val in, out = new Port

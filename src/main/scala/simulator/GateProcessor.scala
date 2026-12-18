@@ -2,6 +2,7 @@ package simulator
 
 import scala.annotation.tailrec
 import scala.collection.immutable.TreeMap
+import scala.compiletime.uninitialized
 
 import core.*
 
@@ -91,8 +92,8 @@ final case class GateProcessor(
       * Recorded instead of printed or thrown, so callers observe them explicitly.
       */
     val faults: Vector[Fault] = Vector.empty,
-    /** Attached devices, in attach order. A device's context travels with its entry. */
-    val devices: Vector[DeviceEntry] = Vector.empty,
+    /** Attached devices' contexts, in attach order. */
+    val devices: Vector[DeviceContextImpl] = Vector.empty,
     /** Pins currently driven by devices, indexed by port: each driving device's context and its value. Keyed by
       * context, whose equality is identity, so equal devices remain distinct drivers. Ports no device drives are
       * absent, so reading a port stays a map lookup.
@@ -106,6 +107,8 @@ final case class GateProcessor(
   inline def tick = t
 
   def get(port: Port): Option[Boolean] = {
+    // A port with drivers of its own reads them (agreeing: that value; disagreeing: None); only an undriven port
+    // reads its wire group.
     val drives = deviceDrives.getOrElse(port, Map.empty)
     if (drives.isEmpty) portValues(port).orElse(groupValues(c.groupOf(port)))
     else
@@ -173,7 +176,6 @@ final case class GateProcessor(
     // tick, and device callbacks run once, after all of them. Device drives have delay >= 1, so callbacks cannot
     // add events at t1.
     var post = copy(t = t1)
-    var candidatePorts = Set.empty[Port]
     while (post.events.headOption.exists(_._1 == t1)) {
       val evs = post.events.head._2
       val sortedEvs = evs.sortBy {
@@ -181,35 +183,26 @@ final case class GateProcessor(
         case PortChange(_, _) | DeviceDrive(_, _, _) => 2
         case PortGroupCheck(_) => 3
       }
-      // Ports whose effective value this batch may change: a port's own drive, or every port of a driven group.
-      // Only device callbacks consume them, so collect them only when a device is attached.
-      if (devices.nonEmpty)
-        candidatePorts ++= sortedEvs.flatMap {
-          case PortChange(port, _) => Set(port)
-          case DeviceDrive(_, port, _) => Set(port)
-          case PortGroupDrive(group) => c.portsOf(group)
-          case PortGroupCheck(_) => Set.empty
-        }
       post = post.copy(events = post.events.tail).processEvents(sortedEvs)
     }
-    Some(if (devices.isEmpty) post else post.runDeviceCallbacks(this, candidatePorts))
+    Some(post.runDeviceCallbacks(this))
   }
 
   /** Run the device callbacks for this tick's net changes, in attach order then registration order. Each callback runs
     * after every event of the tick, seeing the post-tick values, and drives issued through its context schedule into
     * the threaded processor.
     */
-  private def runDeviceCallbacks(before: GateProcessor, candidates: Set[Port]): GateProcessor = {
+  private def runDeviceCallbacks(before: GateProcessor): GateProcessor = {
     val fired = for {
-      entry <- devices
-      reg <- entry.ctx.registrations
-      if reg.fires(candidates, before, this)
-    } yield (entry, reg)
+      ctx <- devices
+      reg <- ctx.registrations
+      if reg.fires(before, this)
+    } yield (ctx, reg)
     var s: GateProcessor = this
-    fired.foreach { case (entry, reg) =>
-      entry.ctx.current = s
+    fired.foreach { case (ctx, reg) =>
+      ctx.current = s
       reg.f()
-      s = entry.ctx.current
+      s = ctx.current
     }
     s
   }
@@ -222,7 +215,7 @@ final case class GateProcessor(
     else {
       val settled = runTo(t)
       val ctx = new DeviceContextImpl(device)
-      val withDevice = settled.copy(devices = settled.devices :+ DeviceEntry(device, ctx))
+      val withDevice = settled.copy(devices = settled.devices :+ ctx)
       ctx.current = withDevice
       device.onAttach(ctx)
       ctx.current
@@ -236,20 +229,10 @@ final case class GateProcessor(
   def detach(device: Device): GateProcessor =
     devices.find(_.device eq device) match {
       case None => this
-      case Some(entry) =>
-        val ctx = entry.ctx
-        val noPending = copy(events = events.flatMap { case (tick, evs) =>
-          val kept = evs.filterNot {
-            case DeviceDrive(c, _, _) => c eq ctx
-            case _ => false
-          }
-          if (kept.nonEmpty) Some(tick -> kept) else None
-        })
+      case Some(ctx) =>
+        val noPending = copy(events = cancelDrives(ctx, Long.MinValue, None))
         val drivenPorts = deviceDrives.collect { case (port, drives) if drives.contains(ctx) => port }
-        val remainingDrives = drivenPorts.foldLeft(deviceDrives) { (drives, port) =>
-          val remaining = drives(port) - ctx
-          if (remaining.isEmpty) drives - port else drives + ((port, remaining))
-        }
+        val remainingDrives = drivenPorts.foldLeft(deviceDrives)((drives, port) => withoutDrive(drives, port, ctx))
         val removed = noPending.copy(
           devices = noPending.devices.filterNot(_.device eq device),
           deviceDrives = remainingDrives
@@ -271,18 +254,7 @@ final case class GateProcessor(
       value: Option[Boolean],
       delay: Int
   ): GateProcessor = {
-    val target = t + delay
-    val pruned = events.flatMap { case (tick, evs) =>
-      if (tick < target) Some(tick -> evs)
-      else {
-        val kept = evs.filterNot {
-          case DeviceDrive(c, p, _) => (c eq ctx) && (p eq port)
-          case _ => false
-        }
-        if (kept.nonEmpty) Some(tick -> kept) else None
-      }
-    }
-    copy(events = pruned).schedule(delay, DeviceDrive(ctx, port, value))
+    copy(events = cancelDrives(ctx, t + delay, Some(port))).schedule(delay, DeviceDrive(ctx, port, value))
   }
 
   private def processEvents(evs: Seq[GateProcessor.Event]): GateProcessor =
@@ -332,11 +304,38 @@ final case class GateProcessor(
     */
   private def applyPortChange(port: Port, newValue: Option[Boolean]): GateProcessor =
     if (newValue == portValues(port)) this
-    else {
-      copy(portValues = portValues + ((port, newValue)))
-        .runObservers(port)
-        .schedule(conf.wireDelay, PortGroupDrive(c.groupOf(port)))
+    else copy(portValues = portValues + ((port, newValue))).propagateDrive(port)
+
+  /** Propagate a drive of `port` through watching gates and schedule the group re-resolution after the wire delay. */
+  private def propagateDrive(port: Port): GateProcessor =
+    runObservers(port).schedule(conf.wireDelay, PortGroupDrive(c.groupOf(port)))
+
+  /** The pending events with `ctx`'s drives at or after tick `from` cancelled, restricted to `port` when given. */
+  private def cancelDrives(
+      ctx: DeviceContextImpl,
+      from: Long,
+      port: Option[Port]
+  ): TreeMap[Long, Vector[GateProcessor.Event]] =
+    events.flatMap { case (tick, evs) =>
+      if (tick < from) Some(tick -> evs)
+      else {
+        val kept = evs.filterNot {
+          case DeviceDrive(c, p, _) => (c eq ctx) && port.forall(_ eq p)
+          case _ => false
+        }
+        if (kept.nonEmpty) Some(tick -> kept) else None
+      }
     }
+
+  /** `drives` without `ctx`'s drive of `port`, dropping the port when no device drives remain. */
+  private def withoutDrive(
+      drives: Map[Port, Map[DeviceContextImpl, Boolean]],
+      port: Port,
+      ctx: DeviceContextImpl
+  ): Map[Port, Map[DeviceContextImpl, Boolean]] = {
+    val remaining = drives(port) - ctx
+    if (remaining.isEmpty) drives - port else drives + ((port, remaining))
+  }
 
   /** Apply a device drive: record it in the port's device drives (never in `portValues`, so two drivers of the same
     * port contend like any others), propagate through watching gates, and schedule the group re-resolution after the
@@ -350,13 +349,9 @@ final case class GateProcessor(
       val updated =
         newValue match {
           case Some(v) => deviceDrives + ((port, drives + ((ctx, v))))
-          case None =>
-            val remaining = drives - ctx
-            if (remaining.isEmpty) deviceDrives - port else deviceDrives + ((port, remaining))
+          case None => withoutDrive(deviceDrives, port, ctx)
         }
-      copy(deviceDrives = updated)
-        .runObservers(port)
-        .schedule(conf.wireDelay, PortGroupDrive(c.groupOf(port)))
+      copy(deviceDrives = updated).propagateDrive(port)
     }
   }
 
@@ -376,4 +371,53 @@ final case class GateProcessor(
 
   private def runObservers(port: Port): GateProcessor =
     portObservers(port).foldLeft(this) { (sim1, f) => f(sim1) }
+}
+
+/** A sensitivity registration: when it fires for a tick's changes, and what to run. */
+private[simulator] sealed trait DeviceRegistration {
+  def f: () => Unit
+  def fires(before: GateProcessor, after: GateProcessor): Boolean
+}
+
+private[simulator] final case class OnRiseRegistration(port: Port, f: () => Unit) extends DeviceRegistration {
+  def fires(before: GateProcessor, after: GateProcessor): Boolean =
+    before.get(port) != Some(true) && after.get(port) == Some(true)
+}
+
+private[simulator] final case class OnFallRegistration(port: Port, f: () => Unit) extends DeviceRegistration {
+  def fires(before: GateProcessor, after: GateProcessor): Boolean =
+    before.get(port) != Some(false) && after.get(port) == Some(false)
+}
+
+private[simulator] final case class OnChangeRegistration(ports: Vector[Port], f: () => Unit)
+    extends DeviceRegistration {
+  def fires(before: GateProcessor, after: GateProcessor): Boolean =
+    ports.exists(p => before.get(p) != after.get(p))
+}
+
+/** The [[DeviceContext]] implementation: a thin facade over the processor the engine is currently threading through a
+  * batch. The engine sets [[current]] before invoking `onAttach` or a callback and reads it back after, so drives
+  * issued through the context land in the threaded processor. Registrations accumulate in call order.
+  */
+private[simulator] final class DeviceContextImpl(val device: Device) extends DeviceContext {
+  private[simulator] var current: GateProcessor = uninitialized
+  private[simulator] var registrations: Vector[DeviceRegistration] = Vector.empty
+
+  def onRise(port: Port)(f: => Unit): Unit =
+    registrations :+= OnRiseRegistration(port, () => f)
+
+  def onFall(port: Port)(f: => Unit): Unit =
+    registrations :+= OnFallRegistration(port, () => f)
+
+  def onChange(ports: Port*)(f: => Unit): Unit =
+    registrations :+= OnChangeRegistration(ports.toVector, () => f)
+
+  def read(port: Port): Option[Boolean] = current.get(port)
+
+  def drive(port: Port, value: Option[Boolean], delay: Int = 1): Unit = {
+    require(delay >= 1, "delay must be >= 1")
+    current = current.driveDevice(this, port, value, delay)
+  }
+
+  def release(port: Port, delay: Int = 1): Unit = drive(port, None, delay)
 }

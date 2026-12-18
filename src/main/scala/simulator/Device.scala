@@ -1,7 +1,5 @@
 package simulator
 
-import scala.compiletime.uninitialized
-
 import core.*
 
 /** A peripheral that lives in simulated time, like a chip on the board.
@@ -57,9 +55,6 @@ trait Device {
   * contention. `delay` is in ticks and must be at least 1: a drive lands exactly `delay` ticks after the instant it was
   * issued, never sooner. Drives are inertial per device and pin: a new drive of a pin by a device cancels that device's
   * pending drives of the same pin scheduled at or after the new drive's time. A drive of `None` releases the pin.
-  *
-  * Buses: bit `i` of a value is bus port `i`. [[readBits]] counts a floating port as 0; [[floatingMask]] marks floating
-  * ports with 1 bits. [[driveBits]] with a mask drives the masked bits to the value's bits and releases the rest.
   */
 trait DeviceContext {
 
@@ -75,26 +70,11 @@ trait DeviceContext {
   /** The port's effective value at the current simulated instant. */
   def read(port: Port): Option[Boolean]
 
-  /** The bus value at the current simulated instant, bit `i` from bus port `i`; floating ports count as 0. */
-  def readBits(bus: Ports): Long
-
-  /** A bitmask with 1 bits for the bus ports that are floating at the current simulated instant. */
-  def floatingMask(bus: Ports): Long
-
   /** Drive the port to `value` after `delay` ticks; `None` releases it. */
   def drive(port: Port, value: Option[Boolean], delay: Int = 1): Unit
 
-  /** Drive every port of the bus to the matching bit of `bits` after `delay` ticks. */
-  def driveBits(bus: Ports, bits: Long, delay: Int = 1): Unit
-
-  /** Drive the masked bits of the bus to the matching bits of `bits` after `delay` ticks, and release the rest. */
-  def driveBits(bus: Ports, bits: Long, mask: Long, delay: Int): Unit
-
   /** Release the port after `delay` ticks. */
   def release(port: Port, delay: Int = 1): Unit
-
-  /** Release every port of the bus after `delay` ticks. */
-  def release(bus: Ports, delay: Int): Unit
 }
 
 /** The result of attaching a device: detaching through it removes the device from the engine. Detach is idempotent.
@@ -103,88 +83,4 @@ trait DeviceHandle {
 
   /** Detach the device: cancel its pending drives, release its pins, remove its sensitivities, run `onDetach`. */
   def detach(): Unit
-}
-
-/** A sensitivity registration: when it fires for a tick's changes, and what to run. */
-private[simulator] sealed trait DeviceRegistration {
-  def f: () => Unit
-  def fires(candidates: Set[Port], before: GateProcessor, after: GateProcessor): Boolean
-}
-
-private[simulator] final case class OnRiseRegistration(port: Port, f: () => Unit) extends DeviceRegistration {
-  def fires(candidates: Set[Port], before: GateProcessor, after: GateProcessor): Boolean =
-    candidates.contains(port) && before.get(port) != Some(true) && after.get(port) == Some(true)
-}
-
-private[simulator] final case class OnFallRegistration(port: Port, f: () => Unit) extends DeviceRegistration {
-  def fires(candidates: Set[Port], before: GateProcessor, after: GateProcessor): Boolean =
-    candidates.contains(port) && before.get(port) != Some(false) && after.get(port) == Some(false)
-}
-
-private[simulator] final case class OnChangeRegistration(ports: Vector[Port], f: () => Unit)
-    extends DeviceRegistration {
-  def fires(candidates: Set[Port], before: GateProcessor, after: GateProcessor): Boolean =
-    ports.exists(p => candidates.contains(p) && before.get(p) != after.get(p))
-}
-
-/** One attached device: the device itself and the context its callbacks close over. */
-private[simulator] final case class DeviceEntry(
-    device: Device,
-    ctx: DeviceContextImpl
-)
-
-/** The [[DeviceContext]] implementation: a thin facade over the processor the engine is currently threading through a
-  * batch. The engine sets [[current]] before invoking `onAttach` or a callback and reads it back after, so drives
-  * issued through the context land in the threaded processor. Registrations accumulate in call order.
-  */
-private[simulator] final class DeviceContextImpl(val device: Device) extends DeviceContext {
-  private[simulator] var current: GateProcessor = uninitialized
-  private[simulator] var registrations: Vector[DeviceRegistration] = Vector.empty
-
-  def onRise(port: Port)(f: => Unit): Unit =
-    registrations :+= OnRiseRegistration(port, () => f)
-
-  def onFall(port: Port)(f: => Unit): Unit =
-    registrations :+= OnFallRegistration(port, () => f)
-
-  def onChange(ports: Port*)(f: => Unit): Unit =
-    registrations :+= OnChangeRegistration(ports.toVector, () => f)
-
-  def read(port: Port): Option[Boolean] = current.get(port)
-
-  def readBits(bus: Ports): Long = {
-    require(bus.length <= 64, "readBits supports buses up to 64 ports")
-    bus.zipWithIndex.foldLeft(0L) { case (acc, (p, i)) =>
-      if (current.get(p) == Some(true)) acc | (1L << i) else acc
-    }
-  }
-
-  def floatingMask(bus: Ports): Long = {
-    require(bus.length <= 64, "floatingMask supports buses up to 64 ports")
-    bus.zipWithIndex.foldLeft(0L) { case (acc, (p, i)) =>
-      if (current.get(p).isEmpty) acc | (1L << i) else acc
-    }
-  }
-
-  def drive(port: Port, value: Option[Boolean], delay: Int = 1): Unit = {
-    require(delay >= 1, "delay must be >= 1")
-    current = current.driveDevice(this, port, value, delay)
-  }
-
-  def driveBits(bus: Ports, bits: Long, delay: Int = 1): Unit = {
-    require(bus.length <= 64, "driveBits supports buses up to 64 ports")
-    bus.zipWithIndex.foreach { case (p, i) => drive(p, Some(((bits >> i) & 1L) == 1L), delay) }
-  }
-
-  def driveBits(bus: Ports, bits: Long, mask: Long, delay: Int): Unit = {
-    require(bus.length <= 64, "driveBits supports buses up to 64 ports")
-    bus.zipWithIndex.foreach { case (p, i) =>
-      if (((mask >> i) & 1L) == 1L) drive(p, Some(((bits >> i) & 1L) == 1L), delay)
-      else drive(p, None, delay)
-    }
-  }
-
-  def release(port: Port, delay: Int = 1): Unit = drive(port, None, delay)
-
-  def release(bus: Ports, delay: Int): Unit = driveBits(bus, 0L, 0L, delay)
 }
