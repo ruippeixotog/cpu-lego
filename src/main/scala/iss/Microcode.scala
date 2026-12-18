@@ -145,14 +145,14 @@ private[iss] object Microcode {
   // --- read-modify-write fragments: read, dummy write of the old value, write of the new ---
 
   private def rmwZeroPage(op: (Cpu6502, Int) => Int): List[Step] = List(
-    c => { c.adl = c.bus.read(c.pc); c.pc = (c.pc + 1) & 0xffff },
+    fetchAdl,
     c => { c.dl = c.bus.read(c.adl) },
     c => { c.bus.write(c.adl, c.dl); c.dl = op(c, c.dl) },
     c => { c.bus.write(c.adl, c.dl) }
   )
 
   private def rmwZeroPageX(op: (Cpu6502, Int) => Int): List[Step] = List(
-    c => { c.adl = c.bus.read(c.pc); c.pc = (c.pc + 1) & 0xffff },
+    fetchAdl,
     c => { c.bus.read(c.adl); c.adl = (c.adl + c.x) & 0xff },
     c => { c.dl = c.bus.read(c.adl) },
     c => { c.bus.write(c.adl, c.dl); c.dl = op(c, c.dl) },
@@ -160,16 +160,16 @@ private[iss] object Microcode {
   )
 
   private def rmwAbsolute(op: (Cpu6502, Int) => Int): List[Step] = List(
-    c => { c.adl = c.bus.read(c.pc); c.pc = (c.pc + 1) & 0xffff },
-    c => { c.adh = c.bus.read(c.pc); c.pc = (c.pc + 1) & 0xffff },
+    fetchAdl,
+    fetchAdh,
     c => { c.dl = c.bus.read((c.adh << 8) | c.adl) },
     c => { c.bus.write((c.adh << 8) | c.adl, c.dl); c.dl = op(c, c.dl) },
     c => { c.bus.write((c.adh << 8) | c.adl, c.dl) }
   )
 
   private def rmwAbsoluteX(op: (Cpu6502, Int) => Int): List[Step] = List(
-    c => { c.adl = c.bus.read(c.pc); c.pc = (c.pc + 1) & 0xffff },
-    c => { c.adh = c.bus.read(c.pc); c.pc = (c.pc + 1) & 0xffff },
+    fetchAdl,
+    fetchAdh,
     c => {
       val sum = c.adl + c.x
       c.bus.read((c.adh << 8) | (sum & 0xff))
@@ -538,15 +538,15 @@ private[iss] object Microcode {
     // JMP
     on(0x4c)(
       List(
-        c => { c.adl = c.bus.read(c.pc); c.pc = (c.pc + 1) & 0xffff },
+        fetchAdl,
         c => { c.adh = c.bus.read(c.pc); c.pc = (c.adh << 8) | c.adl }
       )
     )
     // JMP indirect: the high byte wraps within the page (the famous page-boundary bug)
     on(0x6c)(
       List(
-        c => { c.adl = c.bus.read(c.pc); c.pc = (c.pc + 1) & 0xffff },
-        c => { c.adh = c.bus.read(c.pc); c.pc = (c.pc + 1) & 0xffff },
+        fetchAdl,
+        fetchAdh,
         c => { c.dl = c.bus.read((c.adh << 8) | c.adl) },
         c => {
           val hi = c.bus.read((c.adh << 8) | ((c.adl + 1) & 0xff))
@@ -558,7 +558,7 @@ private[iss] object Microcode {
     // JSR: pushes the address of its last byte
     on(0x20)(
       List(
-        c => { c.adl = c.bus.read(c.pc); c.pc = (c.pc + 1) & 0xffff },
+        fetchAdl,
         c => { c.bus.read(0x100 | c.s) },
         c => pushByte(c, c.pc >> 8),
         c => pushByte(c, c.pc),
