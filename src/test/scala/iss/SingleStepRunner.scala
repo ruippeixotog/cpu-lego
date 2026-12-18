@@ -49,8 +49,11 @@ private[iss] class RecordingBus(init: Map[Int, Int]) extends Bus6502 {
   */
 object SingleStepRunner {
 
-  /** Base URL of the SingleStepTests suites; per-opcode files live under `6502/v1`. */
-  val BaseUrl = "https://raw.githubusercontent.com/SingleStepTests/65x02/main"
+  /** Pinned revision of the SingleStepTests suites; the cache name carries it, so a bump fetches fresh files. */
+  val Revision = "2f6980a2d95757486c7bee24355c360e40e2a224"
+
+  /** Base URL of the SingleStepTests suites at [[Revision]]; per-opcode files live under `6502/v1`. */
+  val BaseUrl = s"https://raw.githubusercontent.com/SingleStepTests/65x02/$Revision"
 
   /** Opcodes covered by the core: every opcode with a micro-program in [[Microcode]]. */
   val implementedOpcodes: Vector[Int] = (0 until 256).filter(Microcode.program(_).nonEmpty).toVector
@@ -67,14 +70,14 @@ object SingleStepRunner {
   )
 
   /** Asset file name for an opcode's suite, namespaced so other suites can reuse [[util.ExternalAssets]]. */
-  def assetName(opcode: Int): String = f"6502/v1/$opcode%02x.json"
+  def assetName(opcode: Int): String = f"6502/v1/$Revision/$opcode%02x.json"
 
   /** Loads the (sampled) test cases for `opcode`. Returns [[Left]] with the cause when the asset is unavailable;
     * callers skip with a clear message.
     */
   def load(opcode: Int): Either[String, Vector[TestCase]] = {
     val name = assetName(opcode)
-    ExternalAssets.fetch(name, s"$BaseUrl/$name").map { path =>
+    ExternalAssets.fetch(name, f"$BaseUrl/6502/v1/$opcode%02x.json").map { path =>
       val json = new String(Files.readAllBytes(path), StandardCharsets.UTF_8)
       sample(parseAll(json))
     }
