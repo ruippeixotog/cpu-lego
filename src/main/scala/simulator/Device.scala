@@ -9,9 +9,9 @@ import core.*
   * wall-clock time cannot.
   *
   * The hardware rule shapes the API. A device sees pins only: it reads levels, reacts to edges, and drives outputs with
-  * a delay, exactly what probing package pins and propagation delay give a real chip. It never sees ticks, stepping, or
-  * pacing — a device that needs time counts edges of a clock pin wired to it, or uses its own delayed drives as a
-  * timer, the way a monostable or oscillator chip would.
+  * a delay, as a real chip does through its package pins. It never sees ticks, stepping, or pacing — a device that
+  * needs time counts edges of a clock pin wired to it, or uses its own delayed drives as a timer, the way a monostable
+  * or oscillator chip would.
   *
   * A device's callbacks must be deterministic functions of their callback history plus explicitly queued host input, so
   * golden runs and parity between engines hold. Host threads (UI, audio, files) are reached only through non-blocking
@@ -67,7 +67,11 @@ trait DeviceContext {
   /** Run `f` once per tick in which any of `ports` changes. */
   def onChange(ports: Port*)(f: => Unit): Unit
 
-  /** The port's effective value at the current simulated instant. */
+  /** The port's effective value at the current simulated instant.
+    *
+    * `None` means the pin is floating, unknown or contended. It is a simulator value with no physical counterpart, so a
+    * device modelling a real chip decides how to treat it, e.g. by ignoring the input or holding its last level.
+    */
   def read(port: Port): Option[Boolean]
 
   /** Drive the port to `value` after `delay` ticks; `None` releases it. */
