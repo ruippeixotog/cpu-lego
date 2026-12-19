@@ -3,6 +3,7 @@ package simulator
 import scala.annotation.tailrec
 import scala.collection.immutable.TreeMap
 import scala.compiletime.uninitialized
+import scala.util.control.NonFatal
 
 import core.*
 
@@ -190,7 +191,8 @@ final case class GateProcessor(
 
   /** Run the device callbacks for this tick's net changes, in attach order then registration order. Each callback runs
     * after every event of the tick, seeing the post-tick values, and drives issued through its context schedule into
-    * the threaded processor.
+    * the threaded processor. A throwing callback is recorded as a [[Fault.DeviceFailure]] fault and the remaining
+    * callbacks still run; the device stays attached.
     */
   private def runDeviceCallbacks(before: GateProcessor): GateProcessor = {
     val fired = for {
@@ -201,14 +203,19 @@ final case class GateProcessor(
     var s: GateProcessor = this
     fired.foreach { case (ctx, reg) =>
       ctx.current = s
-      reg.f()
+      try reg.f()
+      catch {
+        case NonFatal(e) =>
+          ctx.current = ctx.current.copy(faults = ctx.current.faults :+ Fault.DeviceFailure(ctx.device.toString, e))
+      }
       s = ctx.current
     }
     s
   }
 
   /** Attach a device: settle the simulation to the current tick so `onAttach` sees the current levels, then run
-    * `onAttach` at the current instant. Attaching an already-attached device is a no-op.
+    * `onAttach` at the current instant. Attaching an already-attached device is a no-op. A throwing `onAttach` is
+    * recorded as a [[Fault.DeviceFailure]] fault; the device stays attached.
     */
   def attach(device: Device): GateProcessor = {
     if (devices.exists(_.device eq device)) this
@@ -217,14 +224,19 @@ final case class GateProcessor(
       val ctx = new DeviceContextImpl(device)
       val withDevice = settled.copy(devices = settled.devices :+ ctx)
       ctx.current = withDevice
-      device.onAttach(ctx)
+      try device.onAttach(ctx)
+      catch {
+        case NonFatal(e) =>
+          ctx.current = ctx.current.copy(faults = ctx.current.faults :+ Fault.DeviceFailure(device.toString, e))
+      }
       ctx.current
     }
   }
 
   /** Detach a device: cancel its pending drives, release every pin it currently drives, remove its sensitivities, then
     * run `onDetach`. Detaching a device that is not attached is a no-op. The release takes effect at once: the pins'
-    * groups re-resolve after the wire delay, and no synthetic callbacks fire for the release itself.
+    * groups re-resolve after the wire delay, and no synthetic callbacks fire for the release itself. A throwing
+    * `onDetach` is recorded as a [[Fault.DeviceFailure]] fault; the detach still completes.
     */
   def detach(device: Device): GateProcessor =
     devices.find(_.device eq device) match {
@@ -241,8 +253,13 @@ final case class GateProcessor(
           .map(c.groupOf)
           .toSet
           .foldLeft(removed) { (s, group) => s.schedule(conf.wireDelay, PortGroupDrive(group)) }
-        device.onDetach()
-        released
+        try {
+          device.onDetach()
+          released
+        } catch {
+          case NonFatal(e) =>
+            released.copy(faults = released.faults :+ Fault.DeviceFailure(device.toString, e))
+        }
     }
 
   /** Schedule a device drive, cancelling the device's pending drives of the same pin scheduled at or after the new
