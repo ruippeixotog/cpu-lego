@@ -56,7 +56,8 @@ trait Engine {
 
   /** Attach a [[Device]]. The device's `onAttach` runs at the current simulated instant, after the simulation settles
     * to the current tick, and its callbacks then run after every tick in which a watched pin changes. Returns a handle;
-    * detaching through it removes the device.
+    * detaching through it removes the attachment it created. Attaching an already-attached device is a no-op, and the
+    * handle it returns detaches nothing.
     */
   def attach(device: Device): DeviceHandle
 }

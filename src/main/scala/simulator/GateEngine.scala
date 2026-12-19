@@ -33,15 +33,19 @@ final class GateEngine(private var p: GateProcessor) extends Engine {
     }
 
   def attach(device: Device): DeviceHandle = {
-    p = p.attach(device)
-    new GateDeviceHandle(this, device)
+    val (next, ctx) = p.attachNew(device)
+    p = next
+    new GateDeviceHandle(this, ctx)
   }
 
-  private[simulator] def detachDevice(device: Device): Unit =
-    p = p.detach(device)
+  private[simulator] def detachDevice(ctx: DeviceContextImpl): Unit =
+    p = p.detachContext(ctx)
 }
 
-/** A [[DeviceHandle]] over a [[GateEngine]]: detaching swaps the engine's processor for one without the device. */
-private final class GateDeviceHandle(engine: GateEngine, device: Device) extends DeviceHandle {
-  def detach(): Unit = engine.detachDevice(device)
+/** A [[DeviceHandle]] over a [[GateEngine]], identifying the attachment its `attach` created: detaching swaps the
+  * engine's processor for one without that attachment. A no-op attach (device already attached) mints a handle with no
+  * attachment, whose `detach` does nothing.
+  */
+private final class GateDeviceHandle(engine: GateEngine, ctx: Option[DeviceContextImpl]) extends DeviceHandle {
+  def detach(): Unit = ctx.foreach(engine.detachDevice)
 }

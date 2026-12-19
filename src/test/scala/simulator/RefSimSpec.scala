@@ -489,6 +489,53 @@ class RefSimSpec extends BaseSpec {
       } finally sim.stop()
     }
 
+    "not mint detach authority when attaching an already-attached device" in {
+      val out = newPort()
+      val sim = RefSim(Circuit(Nil, Nil))
+      val attached = new AtomicInteger(0)
+      val detached = new AtomicInteger(0)
+      val dev = new Device {
+        def onAttach(ctx: DeviceContext): Unit = {
+          attached.incrementAndGet()
+          ctx.drive(out, Some(true))
+        }
+        override def onDetach(): Unit = detached.incrementAndGet()
+      }
+
+      sim.start()
+      try {
+        val first = sim.attach(dev)
+        waitFor() { if (sim.get(out).contains(true)) Some(()) else None }
+
+        // attaching again is a no-op: no second onAttach, and its handle detaches nothing
+        val second = sim.attach(dev)
+        Thread.sleep(200)
+        attached.get() must beEqualTo(1)
+        second.detach()
+        Thread.sleep(200)
+        sim.get(out) must beSome(true)
+        detached.get() must beEqualTo(0)
+
+        first.detach()
+        waitFor() { if (sim.get(out).isEmpty) Some(()) else None }
+        detached.get() must beEqualTo(1)
+
+        // neither stale handle can detach a later re-attachment
+        val third = sim.attach(dev)
+        waitFor() { if (sim.get(out).contains(true)) Some(()) else None }
+        attached.get() must beEqualTo(2)
+        first.detach()
+        second.detach()
+        Thread.sleep(200)
+        sim.get(out) must beSome(true)
+        detached.get() must beEqualTo(1)
+
+        third.detach()
+        waitFor() { if (sim.get(out).isEmpty) Some(()) else None }
+        detached.get() must beEqualTo(2)
+      } finally sim.stop()
+    }
+
     "detach a device after stop" in {
       val out = newPort()
       val sim = RefSim(Circuit(Nil, Nil))

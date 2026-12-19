@@ -83,7 +83,9 @@ trait DeviceContext {
   def release(port: Port, delay: Int = 1): Unit
 }
 
-/** The result of attaching a device: detaching through it removes the device. Detach is idempotent.
+/** The result of attaching a device: detaching through it removes that attachment. A handle detaches only the
+  * attachment that produced it — attaching an already-attached device is a no-op whose handle detaches nothing, and a
+  * stale handle cannot detach a later re-attachment of the same device. Detach is idempotent.
   */
 trait DeviceHandle {
 

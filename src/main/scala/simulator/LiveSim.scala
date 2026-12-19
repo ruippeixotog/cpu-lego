@@ -219,7 +219,8 @@ class LiveSim(
   /** Attach a [[Device]], hot-plug style: the attach is queued with its offer time like a drive and applied by the
     * simulation thread at the corresponding sim tick, so `onAttach` runs at that instant and reads the current levels.
     * While stopped the stamp predates the next run's pacing anchor and the attach applies at the current tick — at
-    * power-on before the first [[start]], at tick 0. Attaching an already-attached device is a no-op.
+    * power-on before the first [[start]], at tick 0. Attaching an already-attached device is a no-op, and the handle it
+    * returns detaches nothing: only the handle that created an attachment removes it.
     */
   def attach(device: Device): DeviceHandle = {
     val handle = new LiveDeviceHandle
@@ -228,7 +229,8 @@ class LiveSim(
   }
 
   /** A [[DeviceHandle]] over the inbox: detach is queued with its offer time like a drive. Only the first `detach`
-    * queues anything, so a stale handle cannot detach a later re-attachment of the same device.
+    * queues anything, and it forwards to the engine handle for the attachment this attach created — inert when the
+    * device was already attached — so no handle can detach an attachment it did not create.
     */
   private final class LiveDeviceHandle extends DeviceHandle {
     private val detached = new AtomicBoolean(false)

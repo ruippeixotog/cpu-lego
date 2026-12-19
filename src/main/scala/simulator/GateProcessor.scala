@@ -217,8 +217,14 @@ final case class GateProcessor(
     * `onAttach` at the current instant. Attaching an already-attached device is a no-op. A throwing `onAttach` is
     * recorded as a [[Fault.DeviceFailure]] fault; the device stays attached.
     */
-  def attach(device: Device): GateProcessor = {
-    if (devices.exists(_.device eq device)) this
+  def attach(device: Device): GateProcessor = attachNew(device)._1
+
+  /** Attach as [[attach]], also returning the new attachment's context — `None` when the device was already attached
+    * and this call created nothing. The context identifies the attachment: it is what a handle detaches through, so a
+    * no-op attach mints no detach authority over the existing attachment.
+    */
+  private[simulator] def attachNew(device: Device): (GateProcessor, Option[DeviceContextImpl]) = {
+    if (devices.exists(_.device eq device)) (this, None)
     else {
       val settled = runTo(t)
       val ctx = new DeviceContextImpl(device)
@@ -229,7 +235,7 @@ final case class GateProcessor(
         case NonFatal(e) =>
           ctx.current = ctx.current.copy(faults = ctx.current.faults :+ Fault.DeviceFailure(device.toString, e))
       }
-      ctx.current
+      (ctx.current, Some(ctx))
     }
   }
 
@@ -241,25 +247,35 @@ final case class GateProcessor(
   def detach(device: Device): GateProcessor =
     devices.find(_.device eq device) match {
       case None => this
-      case Some(ctx) =>
-        val noPending = copy(events = cancelDrives(ctx, Long.MinValue, None))
-        val drivenPorts = deviceDrives.collect { case (port, drives) if drives.contains(ctx) => port }
-        val remainingDrives = drivenPorts.foldLeft(deviceDrives)((drives, port) => withoutDrive(drives, port, ctx))
-        val removed = noPending.copy(
-          devices = noPending.devices.filterNot(_.device eq device),
-          deviceDrives = remainingDrives
-        )
-        val released = drivenPorts
-          .map(c.groupOf)
-          .toSet
-          .foldLeft(removed) { (s, group) => s.schedule(conf.wireDelay, PortGroupDrive(group)) }
-        try {
-          device.onDetach()
-          released
-        } catch {
-          case NonFatal(e) =>
-            released.copy(faults = released.faults :+ Fault.DeviceFailure(device.toString, e))
-        }
+      case Some(ctx) => detachContext(ctx)
+    }
+
+  /** Detach the attachment `ctx` identifies, as [[detach]]; a context that is no longer attached — already detached, or
+    * superseded by a re-attachment of the same device — is a no-op, so a stale handle cannot remove an attachment it
+    * did not create.
+    */
+  private[simulator] def detachContext(ctx: DeviceContextImpl): GateProcessor =
+    if (!devices.exists(_ eq ctx)) this
+    else {
+      val device = ctx.device
+      val noPending = copy(events = cancelDrives(ctx, Long.MinValue, None))
+      val drivenPorts = deviceDrives.collect { case (port, drives) if drives.contains(ctx) => port }
+      val remainingDrives = drivenPorts.foldLeft(deviceDrives)((drives, port) => withoutDrive(drives, port, ctx))
+      val removed = noPending.copy(
+        devices = noPending.devices.filterNot(_ eq ctx),
+        deviceDrives = remainingDrives
+      )
+      val released = drivenPorts
+        .map(c.groupOf)
+        .toSet
+        .foldLeft(removed) { (s, group) => s.schedule(conf.wireDelay, PortGroupDrive(group)) }
+      try {
+        device.onDetach()
+        released
+      } catch {
+        case NonFatal(e) =>
+          released.copy(faults = released.faults :+ Fault.DeviceFailure(device.toString, e))
+      }
     }
 
   /** Schedule a device drive, cancelling the device's pending drives of the same pin scheduled at or after the new
