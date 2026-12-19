@@ -20,6 +20,8 @@ class RefSimSpec extends BaseSpec {
   private class StubSim extends Sim {
     private val values = TrieMap.empty[Port, Option[Boolean]]
     private val callbacks = TrieMap.empty[Port, List[PortUpdate => Unit]]
+    private val busCallbacks = TrieMap.empty[Ports, List[BusUpdate => Unit]]
+    private val lastBus = TrieMap.empty[Ports, (Long, Long)]
     @volatile private var running = false
 
     def start(): Unit = running = true
@@ -28,12 +30,32 @@ class RefSimSpec extends BaseSpec {
 
     def set(port: Port, value: Option[Boolean]): Unit = {
       values.put(port, value)
-      val u = PortUpdate(port, value)
-      callbacks.getOrElse(port, Nil).foreach(_(u))
+      callbacks.getOrElse(port, Nil).foreach(_(PortUpdate(port, value)))
+      notifyBusWatchers()
     }
 
-    def set(bus: Ports, values: Seq[Boolean]): Unit =
-      bus.zip(values).foreach { case (p, v) => set(p, Some(v)) }
+    def set(bus: Ports, newValues: Seq[Boolean]): Unit = {
+      bus.zip(newValues).foreach { case (p, v) => values.put(p, Some(v)) }
+      bus.zip(newValues).foreach { case (p, v) =>
+        callbacks.getOrElse(p, Nil).foreach(_(PortUpdate(p, Some(v))))
+      }
+      notifyBusWatchers()
+    }
+
+    def unset(bus: Ports): Unit = {
+      bus.foreach(p => values.put(p, None))
+      bus.foreach(p => callbacks.getOrElse(p, Nil).foreach(_(PortUpdate(p, None))))
+      notifyBusWatchers()
+    }
+
+    private def notifyBusWatchers(): Unit =
+      busCallbacks.foreach { case (bus, cbs) =>
+        val current = (readBits(bus), floatingMask(bus))
+        if (lastBus.get(bus) != Some(current)) {
+          lastBus.put(bus, current)
+          cbs.foreach(_(BusUpdate(bus, current._1, current._2)))
+        }
+      }
 
     def get(port: Port): Option[Boolean] = values.getOrElse(port, None)
     def get(bus: Ports): Vector[Option[Boolean]] = bus.map(get).toVector
@@ -41,6 +63,11 @@ class RefSimSpec extends BaseSpec {
     def watch(port: Port)(callback: PortUpdate => Unit): AutoCloseable = {
       callbacks.update(port, callback :: callbacks.getOrElse(port, Nil))
       () => callbacks.update(port, callbacks.getOrElse(port, Nil).filterNot(_ == callback))
+    }
+
+    def watch(bus: Ports)(callback: BusUpdate => Unit): AutoCloseable = {
+      busCallbacks.update(bus, callback :: busCallbacks.getOrElse(bus, Nil))
+      () => busCallbacks.update(bus, busCallbacks.getOrElse(bus, Nil).filterNot(_ == callback))
     }
 
     def subscribe(port: Port): PollSubscription = {
@@ -99,6 +126,18 @@ class RefSimSpec extends BaseSpec {
       sim.isRunning must beTrue
       sim.stop()
       sim.isRunning must beFalse
+    }
+
+    "apply the Sim packed defaults together, one bus notification each" in {
+      val bus: Ports = Vector.fill(4)(newPort())
+      val sim: Sim = new StubSim
+      val seen = scala.collection.mutable.ListBuffer.empty[BusUpdate]
+      sim.watch(bus)(seen += _)
+
+      sim.setBits(bus, 0xaL)
+      seen.toList must beEqualTo(List(BusUpdate(bus, 0xaL, 0L)))
+      sim.releaseBits(bus)
+      seen.toList must beEqualTo(List(BusUpdate(bus, 0xaL, 0L), BusUpdate(bus, 0L, 0xfL)))
     }
 
     "reject a second start while running" in {

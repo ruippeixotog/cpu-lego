@@ -21,6 +21,9 @@ final class Circuit private (
   lazy val groupOf: Port => PortGroup =
     (port: Port) => PortGroup(netlist.representativeOf(port).getOrElse(port))
 
+  /** The canonical representative port of `port`'s net; ports unknown to the circuit represent themselves. */
+  def rootOf(port: Port): Port = netlist.representativeOrSelf(port)
+
   /** Every port on the same net as `group.root`. */
   lazy val portsOf: PortGroup => Set[Port] =
     (group: PortGroup) => netlist.netPorts(group.root).getOrElse(Set(group.root))
