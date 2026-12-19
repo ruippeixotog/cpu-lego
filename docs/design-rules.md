@@ -28,7 +28,7 @@ simulator's flip-flop inference exact. They apply to every hand-written CPU in t
 ## Using the kit
 
 ```scala
-val dom = clockDomain(clk, resetN) // resetN optional; High disables the async reset
+val dom = clockDomain(clk, Some(resetN)) // resetN optional; omit it for no async reset
 given ClockDomain = dom
 
 val r = reg(d, en, syncReset = dom.resetSync, resetValue = 0) // power-on reset
@@ -36,8 +36,7 @@ val c = syncCounter(8, en, load, loadValue = 0)
 val s = shiftReg(8, in, en) // dir = High shifts toward the LSB
 ```
 
-- `reg` captures on the rising edge of the domain clock. Constant `High`/`Low` enables and resets
-  are folded away instead of built as gates.
+- `reg` captures on the rising edge of the domain clock.
 - `syncCounter`'s `load` wins over counting and over `en`.
 - The existing `register`/`counter` are *not* part of the kit: they predate these rules and stay
   untouched for SAP-1.

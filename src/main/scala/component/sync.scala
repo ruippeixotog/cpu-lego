@@ -5,8 +5,8 @@ import core.*
 
 /** A synchronous clock domain: one shared two-phase clock generator for the kit's storage elements.
   *
-  * `resetSync` is the active-High reset, synchronised from [[clockDomain]]'s `resetN`; `Low` when the reset is
-  * disabled.
+  * `resetSync` is the active-High reset, synchronised from [[clockDomain]]'s `resetN` pin; `Low` when the domain has no
+  * reset pin.
   */
 final class ClockDomain private[component] (
     private[component] val clkM: Port,
@@ -15,7 +15,7 @@ final class ClockDomain private[component] (
 )
 
 /** Builds a [[ClockDomain]] from `clk`: one shared [[nonOverlapClock]] plus a two-flip-flop reset synchroniser on the
-  * active-low `resetN` pin (`resetN = High`, the default, disables the reset and `resetSync` is `Low`).
+  * active-low `resetN` pin (no pin by default: `resetSync` is `Low` and no synchroniser is built).
   *
   * Asserting `resetN` (Low) asserts `resetSync` immediately; on release, the de-asserted level takes two rising clock
   * edges to propagate, so every flip-flop in the domain sees the release on the same clock edge. Wire `resetSync` to
@@ -25,31 +25,22 @@ final class ClockDomain private[component] (
   * running — must use the synchronous `syncReset` of [[reg]]: releasing an asynchronous reset near a clock edge can
   * otherwise leave different flip-flops resetting on different edges.
   */
-def clockDomain(clk: Port, resetN: Port = High): Spec[ClockDomain] = newSpec {
+def clockDomain(clk: Port, resetN: Option[Port] = None): Spec[ClockDomain] = newSpec {
   val (clkM, clkS) = nonOverlapClock(clk)
-  val resetSync =
-    if (resetN eq High) Low
-    else {
-      val (s1, _) = dLatchWithPhases(High, clkM, clkS, clear = resetN)
-      val (s2, _) = dLatchWithPhases(s1, clkM, clkS, clear = resetN)
+  val resetSync = resetN match {
+    case None => Low
+    case Some(pin) =>
+      val (s1, _) = dLatchWithPhases(High, clkM, clkS, clear = pin)
+      val (s2, _) = dLatchWithPhases(s1, clkM, clkS, clear = pin)
       not(s2)
-    }
+  }
   new ClockDomain(clkM, clkS, resetSync)
 }
 
-/** `sel ? ifHigh : ifLow` per bit, with `not(sel)` shared and constant selects or data bits folded away. */
+/** `sel ? ifHigh : ifLow` per bit. */
 private def select[N <: Int](sel: Port, ifHigh: Bus[N], ifLow: Bus[N]): Spec[Bus[N]] = newSpec {
-  sel match {
-    case High => ifHigh
-    case Low => ifLow
-    case _ =>
-      lazy val selN = not(sel)
-      ifHigh.zipMap(ifLow) {
-        case (High, b) => or(sel, b)
-        case (Low, b) => and(selN, b)
-        case (a, b) => or(and(sel, a), and(selN, b))
-      }
-  }
+  val selN = not(sel)
+  ifHigh.zipMap(ifLow) { (a, b) => or(and(sel, a), and(selN, b)) }
 }
 
 /** The bits of `value` as constant ports, `width` of them (`bits(0)` is the LSB).
@@ -65,8 +56,6 @@ private def constBits[N <: Int](width: N, value: Long): Bus[N] =
   * synchronous reset wins over the enable (`q' = syncReset ? resetBit : (en ? d : q)`), with each bit resetting to the
   * corresponding bit of `resetValue`. For the asynchronous (power-on) reset, pass the domain's `resetSync` as
   * `syncReset`.
-  *
-  * Constant enables and resets (`High`/`Low`) are folded away instead of built as gates.
   *
   * Timing contract: `d`, `en` and `syncReset` must be stable around the rising clock edge.
   */
@@ -97,10 +86,7 @@ def syncCounter(width: Int, en: Port = High, load: Port = Low, loadValue: Long =
   val qs = newBus(width)
 
   // carry into bit i is the AND of qs(0) .. qs(i-1); bit i toggles when its carry is High.
-  val (toggled, _) = qs.mapAccum(High: Port) { (carry, q) =>
-    val nextCarry = if (carry eq High) q else and(carry, q)
-    (if (carry eq High) not(q) else xor(q, carry), nextCarry)
-  }
+  val (toggled, _) = qs.mapAccum(High: Port) { (carry, q) => (xor(q, carry), and(carry, q)) }
   val out = reg(toggled, en, syncReset = load, resetValue = loadValue)
   out ~> qs
   out

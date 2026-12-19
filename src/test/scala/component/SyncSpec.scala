@@ -35,7 +35,7 @@ class SyncSpec extends BaseSpec with SequentialScenarios {
 
     "assert resetSync asynchronously and release it synchronously" in {
       val resetN = newPort()
-      val (dom, comp) = buildComponent { clockDomain(clock(100), resetN) }
+      val (dom, comp) = buildComponent { clockDomain(clock(100), Some(resetN)) }
 
       runPlan(
         comp,
@@ -67,16 +67,16 @@ class SyncSpec extends BaseSpec with SequentialScenarios {
     "share one phase generator across the domain" in {
       val clk, resetN, en = newPort()
       val d = newBus(16)
-      val (_, domainComp) = buildComponent { clockDomain(clk, resetN) }
+      val (_, domainComp) = buildComponent { clockDomain(clk, Some(resetN)) }
       val (_, regComp) = buildComponent {
-        given ClockDomain = clockDomain(clk, resetN)
+        given ClockDomain = clockDomain(clk, Some(resetN))
         reg(d, en)
       }
 
       // Per-bit phase generators (dLatch instead of dLatchWithPhases) would add
       // a generator per bit and blow both counts up.
       Netlist(domainComp).stats.nands must beEqualTo(79)
-      Netlist(regComp).stats.nands must beEqualTo(736)
+      Netlist(regComp).stats.nands must beEqualTo(849)
     }
   }
 
@@ -147,7 +147,7 @@ class SyncSpec extends BaseSpec with SequentialScenarios {
       val d = newBus(4)
       val en, resetN = newPort()
       val (outs, comp) = buildComponent {
-        val dom = clockDomain(clock(100), resetN)
+        val dom = clockDomain(clock(100), Some(resetN))
         given ClockDomain = dom
         reg(d, en, syncReset = dom.resetSync)
       }
@@ -193,28 +193,6 @@ class SyncSpec extends BaseSpec with SequentialScenarios {
           }
           .run()
       }
-    }
-
-    "fold constant Low enable and constant High reset away" in {
-      val d = newBus(4)
-      val (outs, comp) = buildComponent {
-        given ClockDomain = clockDomain(clock(100))
-        (reg(d, en = Low), reg(d, en = Low, syncReset = High, resetValue = 0xa))
-      }
-      val (held, reset) = outs
-
-      runPlan(
-        comp,
-        20 -> setBus(d.ports, List(true, true, true, true)),
-        250 -> { st =>
-          (st.get(held.ports) must beEqualTo(Vector.fill(4)(None))) and
-            (st.get(reset.ports).sequence must beSome(List(false, true, false, true)))
-        },
-        450 -> { st =>
-          (st.get(held.ports) must beEqualTo(Vector.fill(4)(None))) and
-            (st.get(reset.ports).sequence must beSome(List(false, true, false, true)))
-        }
-      )
     }
 
     "build at width 64" in {
