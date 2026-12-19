@@ -69,6 +69,10 @@ trait Sim {
     */
   def set(bus: Ports, values: Seq[Boolean]): Unit
 
+  /** Release every port of the bus. All releases are applied together.
+    */
+  def unset(bus: Ports): Unit
+
   /** The port's effective value in the last published state: the last driven value, else its wire-group value, else
     * None.
     */
@@ -82,51 +86,25 @@ trait Sim {
     */
   def setBits(bus: Ports, bits: Long): Unit = {
     PackedBus.requireWidth(bus)
-    var i = 0
-    while (i < bus.length) {
-      set(bus(i), ((bits >>> i) & 1L) != 0L)
-      i += 1
-    }
+    set(bus, Vector.tabulate(bus.length)(i => ((bits >>> i) & 1L) != 0L))
   }
 
-  /** Release every bit of the bus. The bus may be at most 64 bits wide. */
+  /** Release every bit of the bus. All releases are applied together. The bus may be at most 64 bits wide. */
   def releaseBits(bus: Ports): Unit = {
     PackedBus.requireWidth(bus)
-    var i = 0
-    while (i < bus.length) {
-      unset(bus(i))
-      i += 1
-    }
+    unset(bus)
   }
 
   /** The bus's effective values in the last published state, packed into a `Long`: `bus(0)` is bit 0, and a bit with no
     * defined value (floating, unknown or contended) reads as 0. [[floatingMask]] says which bits those are. The bus may
     * be at most 64 bits wide.
     */
-  def readBits(bus: Ports): Long = {
-    PackedBus.requireWidth(bus)
-    var bits = 0L
-    var i = 0
-    while (i < bus.length) {
-      if (get(bus(i)).contains(true)) bits |= 1L << i
-      i += 1
-    }
-    bits
-  }
+  def readBits(bus: Ports): Long = PackedBus.readBits(bus, get)
 
   /** A mask of the bus bits with no defined value in the last published state (floating, unknown or contended):
     * `bus(0)` is bit 0. The bus may be at most 64 bits wide.
     */
-  def floatingMask(bus: Ports): Long = {
-    PackedBus.requireWidth(bus)
-    var mask = 0L
-    var i = 0
-    while (i < bus.length) {
-      if (get(bus(i)).isEmpty) mask |= 1L << i
-      i += 1
-    }
-    mask
-  }
+  def floatingMask(bus: Ports): Long = PackedBus.floatingMask(bus, get)
 
   /** Run `callback` on every effective-value change of the port. Callbacks run sequentially on a notifier thread, in
     * simulation order. When a callback runs, the published state already reflects the notified change: reading the port

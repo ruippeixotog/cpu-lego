@@ -86,30 +86,12 @@ trait DeviceContext {
     * (floating, unknown or contended) reads as 0. [[floatingMask]] says which bits those are. The bus may be at most 64
     * bits wide.
     */
-  def readBits(bus: Ports): Long = {
-    PackedBus.requireWidth(bus)
-    var bits = 0L
-    var i = 0
-    while (i < bus.length) {
-      if (read(bus(i)).contains(true)) bits |= 1L << i
-      i += 1
-    }
-    bits
-  }
+  def readBits(bus: Ports): Long = PackedBus.readBits(bus, read)
 
   /** A mask of the bus bits with no defined value (floating, unknown or contended): `bus(0)` is bit 0. The bus may be
     * at most 64 bits wide.
     */
-  def floatingMask(bus: Ports): Long = {
-    PackedBus.requireWidth(bus)
-    var mask = 0L
-    var i = 0
-    while (i < bus.length) {
-      if (read(bus(i)).isEmpty) mask |= 1L << i
-      i += 1
-    }
-    mask
-  }
+  def floatingMask(bus: Ports): Long = PackedBus.floatingMask(bus, read)
 
   /** Drive every bit of the bus from `bits` after `delay` ticks: `bus(0)` takes bit 0. Bits of `bits` above the bus
     * width are ignored. The bus may be at most 64 bits wide.

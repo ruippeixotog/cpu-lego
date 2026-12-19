@@ -208,10 +208,14 @@ final case class GateProcessor(
     schedule(0, BusChange(bus, bits, -1L))
   }
 
+  /** Release every port of the bus at the current tick, applied together as one event. */
+  def release(bus: Ports): GateProcessor =
+    schedule(0, BusChange(bus, 0L, 0L))
+
   /** Release every bit of the bus at the current tick, applied together as one event. */
   def releaseBits(bus: Ports): GateProcessor = {
     PackedBus.requireWidth(bus)
-    schedule(0, BusChange(bus, 0L, 0L))
+    release(bus)
   }
 
   def setAfter(after: Long, port: Port, newValue: Option[Boolean]): GateProcessor =
@@ -298,7 +302,7 @@ final case class GateProcessor(
     s
   }
 
-  /** Notify bus watchers whose bus's packed value or floating mask changed over this tick, in registration order. */
+  /** Notify bus watchers whose bus's packed value or floating mask changed since `before`, in registration order. */
   private def notifyBusWatchers(before: GateProcessor): GateProcessor = {
     var i = 0
     while (i < busWatchers.length) {
@@ -329,7 +333,8 @@ final case class GateProcessor(
 
   /** Detach a device: cancel its pending drives, release every pin it currently drives, remove its sensitivities, then
     * run `onDetach`. Detaching a device that is not attached is a no-op. The release takes effect at once: the pins'
-    * groups re-resolve after the wire delay, and no synthetic callbacks fire for the release itself.
+    * groups re-resolve after the wire delay, and no synthetic device callbacks fire for the release itself. Bus
+    * watchers are notified of the release like any other change at this instant.
     */
   def detach(device: Device): GateProcessor =
     devices.find(_.device eq device) match {
@@ -347,7 +352,7 @@ final case class GateProcessor(
           .toSet
           .foldLeft(removed) { (s, group) => s.schedule(conf.wireDelay, PortGroupDrive(group)) }
         device.onDetach()
-        released
+        released.notifyBusWatchers(this)
     }
 
   /** Schedule a device drive, cancelling the device's pending drives of the same pin scheduled at or after the new

@@ -13,6 +13,8 @@ final class GateEngine(private var p: GateProcessor) extends Engine {
 
   def set(bus: Ports, values: Seq[Boolean]): Unit = p = p.set(bus, values)
 
+  def release(bus: Ports): Unit = p = p.release(bus)
+
   def get(port: Port): Option[Boolean] = p.get(port)
 
   def get(bus: Ports): Vector[Option[Boolean]] = p.get(bus)

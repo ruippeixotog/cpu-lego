@@ -139,6 +139,10 @@ class LiveSim(newEngine: () => Engine, ticksPerSecond: Long = 1000, onFault: Fau
   def set(bus: Ports, values: Seq[Boolean]): Unit =
     inbox.offer(InboxEntry(_.set(bus, values), Some(System.nanoTime())))
 
+  /** Release every port of the bus; queued and applied like [[set]]. */
+  def unset(bus: Ports): Unit =
+    inbox.offer(InboxEntry(_.release(bus), Some(System.nanoTime())))
+
   /** Drive every bit of the bus from `bits`; the drive is queued with its offer time and applied together by the
     * simulation thread at the corresponding sim tick when the inbox is next drained.
     */

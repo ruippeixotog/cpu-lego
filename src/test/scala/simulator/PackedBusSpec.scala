@@ -19,6 +19,29 @@ class PackedBusSpec extends BaseSpec {
     def onAttach(ctx: DeviceContext): Unit = onAttachBody(ctx)
   }
 
+  /** An Engine with only the bus-level operations, recording how the packed defaults reach it. */
+  private class StubEngine extends Engine with EngineState {
+    val busSets = ListBuffer.empty[(Ports, Seq[Boolean])]
+    val busReleases = ListBuffer.empty[Ports]
+    val portSets = ListBuffer.empty[(Port, Option[Boolean])]
+
+    def set(port: Port, value: Option[Boolean]): Unit = portSets += ((port, value))
+    def set(bus: Ports, values: Seq[Boolean]): Unit = busSets += ((bus, values))
+    def release(bus: Ports): Unit = busReleases += bus
+    def get(port: Port): Option[Boolean] = None
+    def get(bus: Ports): Vector[Option[Boolean]] = bus.map(_ => None)
+    override def readBits(bus: Ports): Long = PackedBus.readBits(bus, get)
+    override def floatingMask(bus: Ports): Long = PackedBus.floatingMask(bus, get)
+    def runTo(deadline: Long): Unit = ()
+    def step(): Unit = ()
+    def tick: Long = 0
+    def faults: Seq[Fault] = Nil
+    def snapshot: EngineState = this
+    def watch(port: Port)(callback: Option[Boolean] => Unit): Unit = ()
+    def watch(bus: Ports)(callback: BusUpdate => Unit): Unit = ()
+    def attach(device: Device): DeviceHandle = () => ()
+  }
+
   "Packed bus access" should {
 
     "pack bus(0) as the LSB, with floating bits reading as 0" in {
@@ -160,6 +183,16 @@ class PackedBusSpec extends BaseSpec {
       engine.floatingMask(bus) must beEqualTo(0xfL)
     }
 
+    "apply the Engine packed defaults through the bus-level operations" in {
+      val bus = busOf(4)
+      val engine = new StubEngine
+      engine.setBits(bus, 0xaL)
+      engine.releaseBits(bus)
+      engine.busSets.toList must beEqualTo(List((bus, Vector(false, true, false, true))))
+      engine.busReleases.toList must beEqualTo(List(bus))
+      engine.portSets.toList must beEqualTo(Nil)
+    }
+
     "set, read and release bits through the Engine and its snapshot" in {
       val bus = busOf(8)
       val engine = new GateEngine(emptyProcessor)
@@ -215,6 +248,34 @@ class PackedBusSpec extends BaseSpec {
       engine.releaseBits(bus)
       engine.runTo(2)
       seen.toList must beEqualTo(List(BusUpdate(bus, 0x5L, 0L), BusUpdate(bus, 0L, 0xfL)))
+    }
+
+    "notify bus watchers when a detach releases the bus" in {
+      val bus = busOf(4)
+      val engine = new GateEngine(emptyProcessor)
+      val seen = ListBuffer.empty[BusUpdate]
+      engine.watch(bus)(seen += _)
+      val handle = engine.attach(device(ctx => ctx.driveBits(bus, 0xfL, 1)))
+      // The drive lands at tick 1; the groups have not re-resolved yet when the device detaches.
+      engine.runTo(1)
+      seen.toList must beEqualTo(List(BusUpdate(bus, 0xfL, 0L)))
+      handle.detach()
+      seen.toList must beEqualTo(List(BusUpdate(bus, 0xfL, 0L), BusUpdate(bus, 0L, 0xfL)))
+      engine.runTo(5)
+      seen.size must beEqualTo(2)
+    }
+
+    "notify bus watchers of a detach once the groups re-resolve" in {
+      val bus = busOf(4)
+      val engine = new GateEngine(emptyProcessor)
+      val seen = ListBuffer.empty[BusUpdate]
+      engine.watch(bus)(seen += _)
+      val handle = engine.attach(device(ctx => ctx.driveBits(bus, 0xfL, 1)))
+      // Run past the wire delay so the groups resolve to the driven value before the detach.
+      engine.runTo(2)
+      handle.detach()
+      engine.runTo(5)
+      seen.toList must beEqualTo(List(BusUpdate(bus, 0xfL, 0L), BusUpdate(bus, 0L, 0xfL)))
     }
 
     "coalesce on a live Sim, reporting the current value first" in {

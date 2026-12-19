@@ -11,6 +11,30 @@ private[simulator] object PackedBus {
   inline def requireWidth(bus: Ports): Unit =
     if (bus.length > 64)
       throw new IllegalArgumentException(s"packed bus access supports at most 64 bits, got ${bus.length}")
+
+  /** The default packed read, over a per-port getter: `bus(0)` is bit 0, and a bit with no defined value reads as 0. */
+  inline def readBits(bus: Ports, inline get: Port => Option[Boolean]): Long = {
+    requireWidth(bus)
+    var bits = 0L
+    var i = 0
+    while (i < bus.length) {
+      if (get(bus(i)).contains(true)) bits |= 1L << i
+      i += 1
+    }
+    bits
+  }
+
+  /** The default floating mask, over a per-port getter: a bit is set where the port has no defined value. */
+  inline def floatingMask(bus: Ports, inline get: Port => Option[Boolean]): Long = {
+    requireWidth(bus)
+    var mask = 0L
+    var i = 0
+    while (i < bus.length) {
+      if (get(bus(i)).isEmpty) mask |= 1L << i
+      i += 1
+    }
+    mask
+  }
 }
 
 /** A read-only, immutable view of an [[Engine]]'s state.
@@ -28,30 +52,12 @@ trait EngineState {
   /** The bus's effective values packed into a `Long`: `bus(0)` is bit 0, and a bit with no defined value (floating,
     * unknown or contended) reads as 0. [[floatingMask]] says which bits those are. The bus may be at most 64 bits wide.
     */
-  def readBits(bus: Ports): Long = {
-    PackedBus.requireWidth(bus)
-    var bits = 0L
-    var i = 0
-    while (i < bus.length) {
-      if (get(bus(i)).contains(true)) bits |= 1L << i
-      i += 1
-    }
-    bits
-  }
+  def readBits(bus: Ports): Long = PackedBus.readBits(bus, get)
 
   /** A mask of the bus bits with no defined value (floating, unknown or contended): `bus(0)` is bit 0. The bus may be
     * at most 64 bits wide.
     */
-  def floatingMask(bus: Ports): Long = {
-    PackedBus.requireWidth(bus)
-    var mask = 0L
-    var i = 0
-    while (i < bus.length) {
-      if (get(bus(i)).isEmpty) mask |= 1L << i
-      i += 1
-    }
-    mask
-  }
+  def floatingMask(bus: Ports): Long = PackedBus.floatingMask(bus, get)
 }
 
 /** A deterministic, single-threaded discrete-event simulation engine.
@@ -63,8 +69,11 @@ trait Engine {
   /** Drive the port to `value`; `None` releases it. */
   def set(port: Port, value: Option[Boolean]): Unit
 
-  /** Drive every port of the bus. */
+  /** Drive every port of the bus. All drives are applied together, at the current simulated instant. */
   def set(bus: Ports, values: Seq[Boolean]): Unit
+
+  /** Release every port of the bus. All releases are applied together, at the current simulated instant. */
+  def release(bus: Ports): Unit
 
   /** The port's effective value: the last driven value, else its wire-group value, else None. */
   def get(port: Port): Option[Boolean]
@@ -75,51 +84,25 @@ trait Engine {
   /** The bus's effective values packed into a `Long`: `bus(0)` is bit 0, and a bit with no defined value (floating,
     * unknown or contended) reads as 0. [[floatingMask]] says which bits those are. The bus may be at most 64 bits wide.
     */
-  def readBits(bus: Ports): Long = {
-    PackedBus.requireWidth(bus)
-    var bits = 0L
-    var i = 0
-    while (i < bus.length) {
-      if (get(bus(i)).contains(true)) bits |= 1L << i
-      i += 1
-    }
-    bits
-  }
+  def readBits(bus: Ports): Long = PackedBus.readBits(bus, get)
 
   /** A mask of the bus bits with no defined value (floating, unknown or contended): `bus(0)` is bit 0. The bus may be
     * at most 64 bits wide.
     */
-  def floatingMask(bus: Ports): Long = {
-    PackedBus.requireWidth(bus)
-    var mask = 0L
-    var i = 0
-    while (i < bus.length) {
-      if (get(bus(i)).isEmpty) mask |= 1L << i
-      i += 1
-    }
-    mask
-  }
+  def floatingMask(bus: Ports): Long = PackedBus.floatingMask(bus, get)
 
   /** Drive every bit of the bus from `bits`: `bus(0)` takes bit 0. Bits of `bits` above the bus width are ignored. All
     * drives are applied together. The bus may be at most 64 bits wide.
     */
   def setBits(bus: Ports, bits: Long): Unit = {
     PackedBus.requireWidth(bus)
-    var i = 0
-    while (i < bus.length) {
-      set(bus(i), Some(((bits >>> i) & 1L) != 0L))
-      i += 1
-    }
+    set(bus, Vector.tabulate(bus.length)(i => ((bits >>> i) & 1L) != 0L))
   }
 
-  /** Release every bit of the bus. The bus may be at most 64 bits wide. */
+  /** Release every bit of the bus. All releases are applied together. The bus may be at most 64 bits wide. */
   def releaseBits(bus: Ports): Unit = {
     PackedBus.requireWidth(bus)
-    var i = 0
-    while (i < bus.length) {
-      set(bus(i), None)
-      i += 1
-    }
+    release(bus)
   }
 
   /** Advance the simulation to `deadline`, processing every event batch with timestamp <= `deadline`. */
