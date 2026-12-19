@@ -125,6 +125,12 @@ final class Netlist private (
     if (id == null) None else Some(ports(netRepresentative(netOfPort(id))))
   }
 
+  /** Canonical representative port of `port`'s net, or `port` itself when it is not in this netlist. */
+  def representativeOrSelf(port: Port): Port = {
+    val id = portIds.get(port)
+    if (id == null) port else ports(netRepresentative(netOfPort(id)))
+  }
+
   /** Every port on the same net as `port`, if the port is known. */
   def netPorts(port: Port): Option[Set[Port]] = {
     val id = portIds.get(port)

@@ -17,6 +17,14 @@ final class GateEngine(private var p: GateProcessor) extends Engine {
 
   def get(bus: Ports): Vector[Option[Boolean]] = p.get(bus)
 
+  override def readBits(bus: Ports): Long = p.readBits(bus)
+
+  override def floatingMask(bus: Ports): Long = p.floatingMask(bus)
+
+  override def setBits(bus: Ports, bits: Long): Unit = p = p.setBits(bus, bits)
+
+  override def releaseBits(bus: Ports): Unit = p = p.releaseBits(bus)
+
   def runTo(deadline: Long): Unit = p = p.runTo(deadline)
 
   def step(): Unit = p = p.step()
@@ -31,6 +39,9 @@ final class GateEngine(private var p: GateProcessor) extends Engine {
     p = p.watch(port) { q =>
       callback(q.get(port)); q
     }
+
+  def watch(bus: Ports)(callback: BusUpdate => Unit): Unit =
+    p = p.watch(bus)(callback)
 
   def attach(device: Device): DeviceHandle = {
     p = p.attach(device)

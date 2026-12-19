@@ -81,6 +81,9 @@ class LiveSim(newEngine: () => Engine, ticksPerSecond: Long = 1000, onFault: Fau
   private val observedPorts = TrieMap.empty[Port, Unit]
   private val lastNotified = TrieMap.empty[Port, Option[Boolean]]
   private val subscribers = TrieMap.empty[Port, CopyOnWriteArrayList[Subscriber]]
+  private val observedBuses = TrieMap.empty[Ports, Unit]
+  private val lastNotifiedBus = TrieMap.empty[Ports, (Long, Long)]
+  private val busSubscribers = TrieMap.empty[Ports, CopyOnWriteArrayList[BusUpdate => Unit]]
   private val faultSubscribers = new CopyOnWriteArrayList[Fault => Unit]()
   private val failurePromise = Promise[Fault]()
 
@@ -136,12 +139,32 @@ class LiveSim(newEngine: () => Engine, ticksPerSecond: Long = 1000, onFault: Fau
   def set(bus: Ports, values: Seq[Boolean]): Unit =
     inbox.offer(InboxEntry(_.set(bus, values), Some(System.nanoTime())))
 
+  /** Drive every bit of the bus from `bits`; the drive is queued with its offer time and applied together by the
+    * simulation thread at the corresponding sim tick when the inbox is next drained.
+    */
+  override def setBits(bus: Ports, bits: Long): Unit = {
+    PackedBus.requireWidth(bus)
+    inbox.offer(InboxEntry(_.setBits(bus, bits), Some(System.nanoTime())))
+  }
+
+  /** Release every bit of the bus; queued and applied like [[setBits]]. */
+  override def releaseBits(bus: Ports): Unit = {
+    PackedBus.requireWidth(bus)
+    inbox.offer(InboxEntry(_.releaseBits(bus), Some(System.nanoTime())))
+  }
+
   // --- reads ---
 
   /** The port's effective value in the last published state. */
   def get(port: Port): Option[Boolean] = published.get().get(port)
 
   def get(bus: Ports): Vector[Option[Boolean]] = published.get().get(bus)
+
+  /** The bus's packed value in the last published state. */
+  override def readBits(bus: Ports): Long = published.get().readBits(bus)
+
+  /** The bus's floating mask in the last published state. */
+  override def floatingMask(bus: Ports): Long = published.get().floatingMask(bus)
 
   // --- observation ---
 
@@ -168,6 +191,18 @@ class LiveSim(newEngine: () => Engine, ticksPerSecond: Long = 1000, onFault: Fau
     subscribers.getOrElseUpdate(port, new CopyOnWriteArrayList[Subscriber]()).add(sub)
     ensureObserved(port)
     new PollSubscription(port, queue, () => unsubscribe(port, sub))
+  }
+
+  /** Run `callback` once per simulated instant in which the bus's packed value or floating mask changes; when the bus
+    * is first observed its current packed value is reported first. Callbacks run sequentially on the notifier thread,
+    * in simulation order.
+    */
+  def watch(bus: Ports)(callback: BusUpdate => Unit): AutoCloseable = {
+    PackedBus.requireWidth(bus)
+    // Register before requesting observation: see watch(port).
+    busSubscribers.getOrElseUpdate(bus, new CopyOnWriteArrayList[BusUpdate => Unit]()).add(callback)
+    ensureObservedBus(bus)
+    () => unsubscribeBus(bus, callback)
   }
 
   /** Subscribe to structured faults reported by the simulation engine. Callbacks run sequentially on the notifier
@@ -204,11 +239,27 @@ class LiveSim(newEngine: () => Engine, ticksPerSecond: Long = 1000, onFault: Fau
         )
       )
 
-  /** Port changes observed during the current pacing quantum, in simulation order. Buffered on the simulation thread
-    * and dispatched only after the new state is published, so an observer that reads back through [[get]] always sees
-    * the change it is being notified about — never the previous state.
+  private def ensureObservedBus(bus: Ports): Unit =
+    if (observedBuses.putIfAbsent(bus, ()).isEmpty)
+      inbox.offer(
+        InboxEntry(
+          e => {
+            // Catch-up, as in ensureObserved: report the current packed value if it was never dispatched, so the
+            // first watcher starts from a known state.
+            val current = (e.readBits(bus), e.floatingMask(bus))
+            if (lastNotifiedBus.get(bus) != Some(current))
+              pendingNotifications += BusUpdate(bus, current._1, current._2)
+            e.watch(bus)(u => pendingNotifications += u)
+          },
+          None
+        )
+      )
+
+  /** Port and bus changes observed during the current pacing quantum, in simulation order. Buffered on the simulation
+    * thread and dispatched only after the new state is published, so an observer that reads back through [[get]] always
+    * sees the change it is being notified about — never the previous state.
     */
-  private val pendingNotifications = ListBuffer.empty[PortUpdate]
+  private val pendingNotifications = ListBuffer.empty[PortUpdate | BusUpdate]
 
   /** Dispatch the quantum's buffered notifications, in order. Runs on the simulation thread, after publishing. */
   private def dispatchNotifications(): Unit = {
@@ -220,14 +271,32 @@ class LiveSim(newEngine: () => Engine, ticksPerSecond: Long = 1000, onFault: Fau
   /** Deduplicate the processor's observer reports down to exactly one notification per effective-value change, then fan
     * out to subscribers. Runs on the simulation thread; only touches concurrent structures.
     */
-  private def dispatch(u: PortUpdate): Unit =
-    if (lastNotified.get(u.port) != Some(u.value)) {
-      lastNotified.put(u.port, u.value)
-      subscribers.get(u.port).foreach(_.forEach(_.deliver(u)))
-    }
+  private def dispatch(u: PortUpdate | BusUpdate): Unit = u match {
+    case u: PortUpdate =>
+      if (lastNotified.get(u.port) != Some(u.value)) {
+        lastNotified.put(u.port, u.value)
+        subscribers.get(u.port).foreach(_.forEach(_.deliver(u)))
+      }
+    case u: BusUpdate =>
+      if (lastNotifiedBus.get(u.bus) != Some((u.bits, u.floatingMask))) {
+        lastNotifiedBus.put(u.bus, (u.bits, u.floatingMask))
+        busSubscribers.get(u.bus).foreach(_.forEach(callback => deliverBus(callback, u)))
+      }
+  }
+
+  private def deliverBus(callback: BusUpdate => Unit, u: BusUpdate): Unit = {
+    Future {
+      try callback(u)
+      catch { case e: Exception => e.printStackTrace() }
+    }(notifierEc)
+    ()
+  }
 
   private def unsubscribe(port: Port, sub: Subscriber): Unit =
     subscribers.get(port).foreach(_.remove(sub))
+
+  private def unsubscribeBus(bus: Ports, callback: BusUpdate => Unit): Unit =
+    busSubscribers.get(bus).foreach(_.remove(callback))
 
   // --- paced loop ---
 

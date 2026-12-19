@@ -55,6 +55,8 @@ trait Device {
   * contention. `delay` is in ticks and must be at least 1: a drive lands exactly `delay` ticks after the instant it was
   * issued, never sooner. Drives are inertial per device and pin: a new drive of a pin by a device cancels that device's
   * pending drives of the same pin scheduled at or after the new drive's time. A drive of `None` releases the pin.
+  * Packed drives (`driveBits`, `release(bus)`) are per-pin drives issued together, so the same inertial rule applies
+  * pin by pin.
   */
 trait DeviceContext {
 
@@ -79,6 +81,64 @@ trait DeviceContext {
 
   /** Release the port after `delay` ticks. */
   def release(port: Port, delay: Int = 1): Unit
+
+  /** The bus's effective values packed into a `Long`: `bus(0)` is bit 0 (the LSB), and a bit with no defined value
+    * (floating, unknown or contended) reads as 0. [[floatingMask]] says which bits those are. The bus may be at most 64
+    * bits wide.
+    */
+  def readBits(bus: Ports): Long = {
+    PackedBus.requireWidth(bus)
+    var bits = 0L
+    var i = 0
+    while (i < bus.length) {
+      if (read(bus(i)).contains(true)) bits |= 1L << i
+      i += 1
+    }
+    bits
+  }
+
+  /** A mask of the bus bits with no defined value (floating, unknown or contended): `bus(0)` is bit 0. The bus may be
+    * at most 64 bits wide.
+    */
+  def floatingMask(bus: Ports): Long = {
+    PackedBus.requireWidth(bus)
+    var mask = 0L
+    var i = 0
+    while (i < bus.length) {
+      if (read(bus(i)).isEmpty) mask |= 1L << i
+      i += 1
+    }
+    mask
+  }
+
+  /** Drive every bit of the bus from `bits` after `delay` ticks: `bus(0)` takes bit 0. Bits of `bits` above the bus
+    * width are ignored. The bus may be at most 64 bits wide.
+    */
+  def driveBits(bus: Ports, bits: Long, delay: Int = 1): Unit =
+    driveBits(bus, bits, -1L, delay)
+
+  /** Drive the bus from `bits` after `delay` ticks, releasing the bits where `mask` is 0: `bus(0)` takes bit 0. Bits of
+    * `bits` and `mask` above the bus width are ignored. The bus may be at most 64 bits wide.
+    */
+  def driveBits(bus: Ports, bits: Long, mask: Long, delay: Int): Unit = {
+    PackedBus.requireWidth(bus)
+    var i = 0
+    while (i < bus.length) {
+      if (((mask >>> i) & 1L) != 0L) drive(bus(i), Some(((bits >>> i) & 1L) != 0L), delay)
+      else release(bus(i), delay)
+      i += 1
+    }
+  }
+
+  /** Release every bit of the bus after `delay` ticks. The bus may be at most 64 bits wide. */
+  def release(bus: Ports, delay: Int): Unit = {
+    PackedBus.requireWidth(bus)
+    var i = 0
+    while (i < bus.length) {
+      release(bus(i), delay)
+      i += 1
+    }
+  }
 }
 
 /** The result of attaching a device: detaching through it removes the device from the engine. Detach is idempotent.

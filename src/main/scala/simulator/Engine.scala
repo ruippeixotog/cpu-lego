@@ -2,6 +2,15 @@ package simulator
 
 import core.*
 
+/** Packed bus access shared by [[Engine]], [[Sim]] and [[DeviceContext]]: a bus is packed into a `Long` with `bus(0)`
+  * as bit 0 (the LSB), so a packed bus is at most 64 bits wide.
+  */
+private[simulator] object PackedBus {
+
+  def requireWidth(bus: Ports): Unit =
+    require(bus.length <= 64, s"packed bus access supports at most 64 bits, got ${bus.length}")
+}
+
 /** A read-only, immutable view of an [[Engine]]'s state.
   *
   * A snapshot is immutable and detached from the engine, so it can be shared freely across threads.
@@ -13,6 +22,34 @@ trait EngineState {
 
   /** The effective value of every port of the bus. */
   def get(bus: Ports): Vector[Option[Boolean]]
+
+  /** The bus's effective values packed into a `Long`: `bus(0)` is bit 0, and a bit with no defined value (floating,
+    * unknown or contended) reads as 0. [[floatingMask]] says which bits those are. The bus may be at most 64 bits wide.
+    */
+  def readBits(bus: Ports): Long = {
+    PackedBus.requireWidth(bus)
+    var bits = 0L
+    var i = 0
+    while (i < bus.length) {
+      if (get(bus(i)).contains(true)) bits |= 1L << i
+      i += 1
+    }
+    bits
+  }
+
+  /** A mask of the bus bits with no defined value (floating, unknown or contended): `bus(0)` is bit 0. The bus may be
+    * at most 64 bits wide.
+    */
+  def floatingMask(bus: Ports): Long = {
+    PackedBus.requireWidth(bus)
+    var mask = 0L
+    var i = 0
+    while (i < bus.length) {
+      if (get(bus(i)).isEmpty) mask |= 1L << i
+      i += 1
+    }
+    mask
+  }
 }
 
 /** A deterministic, single-threaded discrete-event simulation engine.
@@ -32,6 +69,56 @@ trait Engine {
 
   /** The effective value of every port of the bus. */
   def get(bus: Ports): Vector[Option[Boolean]]
+
+  /** The bus's effective values packed into a `Long`: `bus(0)` is bit 0, and a bit with no defined value (floating,
+    * unknown or contended) reads as 0. [[floatingMask]] says which bits those are. The bus may be at most 64 bits wide.
+    */
+  def readBits(bus: Ports): Long = {
+    PackedBus.requireWidth(bus)
+    var bits = 0L
+    var i = 0
+    while (i < bus.length) {
+      if (get(bus(i)).contains(true)) bits |= 1L << i
+      i += 1
+    }
+    bits
+  }
+
+  /** A mask of the bus bits with no defined value (floating, unknown or contended): `bus(0)` is bit 0. The bus may be
+    * at most 64 bits wide.
+    */
+  def floatingMask(bus: Ports): Long = {
+    PackedBus.requireWidth(bus)
+    var mask = 0L
+    var i = 0
+    while (i < bus.length) {
+      if (get(bus(i)).isEmpty) mask |= 1L << i
+      i += 1
+    }
+    mask
+  }
+
+  /** Drive every bit of the bus from `bits`: `bus(0)` takes bit 0. Bits of `bits` above the bus width are ignored. All
+    * drives are applied together. The bus may be at most 64 bits wide.
+    */
+  def setBits(bus: Ports, bits: Long): Unit = {
+    PackedBus.requireWidth(bus)
+    var i = 0
+    while (i < bus.length) {
+      set(bus(i), Some(((bits >>> i) & 1L) != 0L))
+      i += 1
+    }
+  }
+
+  /** Release every bit of the bus. The bus may be at most 64 bits wide. */
+  def releaseBits(bus: Ports): Unit = {
+    PackedBus.requireWidth(bus)
+    var i = 0
+    while (i < bus.length) {
+      set(bus(i), None)
+      i += 1
+    }
+  }
 
   /** Advance the simulation to `deadline`, processing every event batch with timestamp <= `deadline`. */
   def runTo(deadline: Long): Unit
@@ -53,6 +140,13 @@ trait Engine {
     * block — use it only to observe.
     */
   def watch(port: Port)(callback: Option[Boolean] => Unit): Unit
+
+  /** Run `callback` once per simulated instant in which the bus's packed value or floating mask changes, carrying the
+    * post-instant packed value and mask — even when several bits change in that instant, and not at all when the
+    * instant's net change is none. The callback runs synchronously, on the thread driving the engine; it must not drive
+    * the engine or block — use it only to observe. The bus may be at most 64 bits wide.
+    */
+  def watch(bus: Ports)(callback: BusUpdate => Unit): Unit
 
   /** Attach a [[Device]]. The device's `onAttach` runs at the current simulated instant, after the simulation settles
     * to the current tick, and its callbacks then run after every tick in which a watched pin changes. Returns a handle;

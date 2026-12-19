@@ -20,6 +20,8 @@ class RefSimSpec extends BaseSpec {
   private class StubSim extends Sim {
     private val values = TrieMap.empty[Port, Option[Boolean]]
     private val callbacks = TrieMap.empty[Port, List[PortUpdate => Unit]]
+    private val busCallbacks = TrieMap.empty[Ports, List[BusUpdate => Unit]]
+    private val lastBus = TrieMap.empty[Ports, (Long, Long)]
     @volatile private var running = false
 
     def start(): Unit = running = true
@@ -30,6 +32,15 @@ class RefSimSpec extends BaseSpec {
       values.put(port, value)
       val u = PortUpdate(port, value)
       callbacks.getOrElse(port, Nil).foreach(_(u))
+      busCallbacks.foreach { case (bus, cbs) =>
+        if (bus.contains(port)) {
+          val current = (readBits(bus), floatingMask(bus))
+          if (lastBus.get(bus) != Some(current)) {
+            lastBus.put(bus, current)
+            cbs.foreach(_(BusUpdate(bus, current._1, current._2)))
+          }
+        }
+      }
     }
 
     def set(bus: Ports, values: Seq[Boolean]): Unit =
@@ -41,6 +52,11 @@ class RefSimSpec extends BaseSpec {
     def watch(port: Port)(callback: PortUpdate => Unit): AutoCloseable = {
       callbacks.update(port, callback :: callbacks.getOrElse(port, Nil))
       () => callbacks.update(port, callbacks.getOrElse(port, Nil).filterNot(_ == callback))
+    }
+
+    def watch(bus: Ports)(callback: BusUpdate => Unit): AutoCloseable = {
+      busCallbacks.update(bus, callback :: busCallbacks.getOrElse(bus, Nil))
+      () => busCallbacks.update(bus, busCallbacks.getOrElse(bus, Nil).filterNot(_ == callback))
     }
 
     def subscribe(port: Port): PollSubscription = {
