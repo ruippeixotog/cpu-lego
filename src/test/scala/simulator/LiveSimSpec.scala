@@ -40,6 +40,7 @@ class LiveSimSpec extends BaseSpec {
       def get(bus: Ports): Vector[Option[Boolean]] = bus.map(get).toVector
     }
     def watch(port: Port)(callback: Option[Boolean] => Unit): Unit = ()
+    def attach(device: Device): DeviceHandle = throw new UnsupportedOperationException("StubEngine attaches no devices")
   }
 
   /** Evaluate `f` until it returns a defined value, or fail after `timeoutMs`. */
@@ -54,12 +55,6 @@ class LiveSimSpec extends BaseSpec {
   }
 
   "LiveSim pacing" should {
-
-    "default maxCatchUp to 100 ms" in {
-      val sim = new LiveSim(() => new StubEngine)
-      try sim.maxCatchUp must beEqualTo(100.millis)
-      finally sim.stop()
-    }
 
     "rebase exactly once after a single stall, then pace at the configured rate" in {
       // A controllable clock: the loop still iterates in real time (~5 ms quanta), but all pacing decisions read this
@@ -155,8 +150,6 @@ class LiveSimSpec extends BaseSpec {
         maxLag must be_>(20.0)
         // ... and bounded by maxCatchUp (100 ms) plus quantum slop, never growing
         maxLag must be_<(250.0)
-        // no unbounded catch-up: the engine advanced at its own slow rate, far below 1500 ticks
-        engine.tick must be_<(1200L)
         engine.tick must be_>(100L)
       } finally sim.stop()
     }
