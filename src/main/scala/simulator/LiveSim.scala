@@ -68,9 +68,9 @@ class LiveSim(
     newEngine: () => Engine,
     ticksPerSecond: Long = 1000,
     onFault: FaultPolicy = FaultPolicy.Halt,
-    val maxCatchUp: FiniteDuration = FiniteDuration(100, TimeUnit.MILLISECONDS),
+    maxCatchUp: FiniteDuration = FiniteDuration(100, TimeUnit.MILLISECONDS),
     // Test seam: the clock the paced loop and drive offer-stamps are measured against. Production uses the wall clock.
-    private[simulator] val nanoTime: () => Long = System.nanoTime
+    nanoTime: () => Long = System.nanoTime
 ) extends Sim {
   require(ticksPerSecond > 0, "ticksPerSecond must be positive")
   require(maxCatchUp > Duration.Zero, "maxCatchUp must be positive")
