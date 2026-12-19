@@ -5,7 +5,7 @@ import java.util.concurrent.{CopyOnWriteArrayList, Executors, LinkedBlockingQueu
 
 import scala.collection.concurrent.TrieMap
 import scala.collection.mutable.ListBuffer
-import scala.concurrent.duration.{Duration, FiniteDuration}
+import scala.concurrent.duration.*
 import scala.concurrent.{ExecutionContext, Future, Promise}
 
 import core.*
@@ -17,7 +17,7 @@ import core.*
   * [[RefSim]] runs it over the gate-level engine.
   *
   * A compiled backend reuses all of this by supplying its own `Engine`; the reference gate-level simulator is just
-  * `LiveSim(() => GateEngine(GateProcessor.setup(circuit, conf)), ticksPerSecond)` (see [[RefSim]]).
+  * `LiveSim(() => GateEngine(GateProcessor.setup(circuit, conf)), pacing)` (see [[RefSim]]).
   *
   * Threading model:
   *
@@ -34,30 +34,31 @@ import core.*
   * Its guarantees:
   *
   *   - [[set]]/[[unset]] drive ports from any thread; drives are queued together with their offer time and applied by
-  *     the simulation thread at the sim tick corresponding to that time, so a wall-clock separation between two drives
-  *     is preserved in sim time even if the simulation thread was starved in between, up to `maxCatchUp` of starvation.
-  *     A drive is never applied in the past: a stale offer time falls back to the current tick.
+  *     the simulation thread at the simulated instant corresponding to that time, so a wall-clock separation between
+  *     two drives is preserved in simulated time even if the simulation thread was starved in between, up to
+  *     `maxCatchUp` of starvation. A drive is never applied in the past: a stale offer time falls back to the current
+  *     instant.
   *   - [[subscribe]]/[[watch]] observe effective-value changes; each change is delivered exactly once, in simulation
   *     order.
   *   - [[attach]] hot-plugs a [[Device]] (see [[Sim.attach]]).
-  *   - [[start]] runs the simulation paced at `ticksPerSecond` simulation ticks per second of wall-clock time; [[stop]]
-  *     halts it. With the default [[FaultPolicy.Halt]] the loop also stops on the first engine fault, completing
-  *     [[failure]]; with [[FaultPolicy.Continue]] it runs until `stop` is called.
+  *   - [[start]] runs the simulation at `pacing` — simulated time per wall-clock time; [[stop]] halts it. With the
+  *     default [[FaultPolicy.Halt]] the loop also stops on the first engine fault, completing [[failure]]; with
+  *     [[FaultPolicy.Continue]] it runs until `stop` is called.
   *   - Bounded catch-up: if the simulation falls more than `maxCatchUp` of wall time behind — a stall (GC, debugger,
-  *     laptop sleep) or an engine slower than real time — the pacing anchor is rebased onto the current tick and time,
-  *     dropping the debt. The simulation resumes at the configured rate instead of fast-forwarding.
+  *     laptop sleep) or an engine slower than the pacing — the pacing anchor is rebased onto the current instant and
+  *     time, dropping the debt. The simulation resumes at the configured pace instead of fast-forwarding.
   *
-  * Host-side pacing diagnostics ([[achievedTicksPerSecond]], [[lagMs]], [[rebaseCount]]) live on this class, not on
-  * [[Sim]]: peripherals must not observe simulator speed.
+  * Host-side pacing diagnostics ([[achievedSpeed]], [[lag]], [[rebaseCount]]) live on this class, not on [[Sim]]:
+  * peripherals must not observe simulator speed.
   *
-  * Peripherals interact only through the [[Sim]] interface: they see ports, never ticks — if the simulation lags behind
-  * the wall clock, peripherals lag in kind, exactly like real hardware.
+  * Peripherals interact only through the [[Sim]] interface: they see ports, never simulated time — if the simulation
+  * lags behind the wall clock, peripherals lag in kind, exactly like real hardware.
   *
   * @param newEngine
   *   builds the simulation engine; invoked once, at construction
-  * @param ticksPerSecond
-  *   simulation ticks per wall-clock second while running; real-time pacing is `ticksPerSecond = 1_000_000_000` (1 tick =
-  *   1 ns)
+  * @param pacing
+  *   simulated time covered per wall-clock time while running; [[Pacing.RealTime]] is real time. The default covers 1
+  *   us of simulated time per wall-clock second
   * @param onFault
   *   what to do when the engine reports a fault: [[FaultPolicy.Halt]] (the default) stops the simulation loop on the
   *   first fault, [[FaultPolicy.Continue]] keeps simulating and only notifies [[faults]] subscribers
@@ -67,22 +68,19 @@ import core.*
   */
 class LiveSim(
     newEngine: () => Engine,
-    ticksPerSecond: Long = 1000,
+    pacing: Pacing = Pacing(1.us, per = 1.second),
     onFault: FaultPolicy = FaultPolicy.Halt,
-    maxCatchUp: FiniteDuration = FiniteDuration(100, TimeUnit.MILLISECONDS),
+    maxCatchUp: FiniteDuration = 100.millis,
     // Test seam: the clock the paced loop and drive offer-stamps are measured against. Production uses the wall clock.
     nanoTime: () => Long = System.nanoTime
 ) extends Sim {
-  require(ticksPerSecond > 0, "ticksPerSecond must be positive")
   require(maxCatchUp > Duration.Zero, "maxCatchUp must be positive")
-
-  private val maxCatchUpMs = maxCatchUp.toUnit(TimeUnit.MILLISECONDS)
 
   private type Action = Engine => Unit
 
   /** An inbox entry: the action plus the wall-clock instant it was offered. Drives and device attach/detach carry their
-    * offer time so they can be applied at the corresponding sim tick; entries with no timing meaning (the stop wake-up,
-    * observer installs) carry `None` and apply at the current tick.
+    * offer time so they can be applied at the corresponding simulated instant; entries with no timing meaning (the stop
+    * wake-up, observer installs) carry `None` and apply at the current instant.
     */
   private case class InboxEntry(action: Action, offerNanos: Option[Long])
 
@@ -95,8 +93,8 @@ class LiveSim(
   private val generation = new AtomicLong(0)
 
   // written by the simulation thread, read from any thread
-  @volatile private var achievedTicksPerSecondValue = 0.0
-  @volatile private var lagMsValue = 0.0
+  @volatile private var achievedSpeedValue = 0.0
+  @volatile private var lagValue: FiniteDuration = Duration.Zero
   private val rebaseCountValue = new AtomicLong(0)
 
   /** The thread running the paced loop, recorded when the loop starts. Device callbacks run on it, so it identifies
@@ -168,13 +166,13 @@ class LiveSim(
   // --- drives: callable from any thread ---
 
   /** Drive the port; the drive is queued with its offer time and applied by the simulation thread at the corresponding
-    * sim tick when the inbox is next drained.
+    * simulated instant when the inbox is next drained.
     */
   def set(port: Port, value: Option[Boolean]): Unit =
     inbox.offer(InboxEntry(_.set(port, value), Some(nanoTime())))
 
   /** Drive every port of the bus. All drives share one offer time and are applied together by the simulation thread at
-    * the corresponding sim tick when the inbox is next drained.
+    * the corresponding simulated instant when the inbox is next drained.
     */
   def set(bus: Ports, values: Seq[Boolean]): Unit =
     inbox.offer(InboxEntry(_.set(bus, values), Some(nanoTime())))
@@ -301,58 +299,67 @@ class LiveSim(
 
   // --- pacing diagnostics ---
 
-  /** Achieved simulation ticks per wall-clock second, as an exponentially weighted moving average over ~1 second. */
-  def achievedTicksPerSecond: Double = achievedTicksPerSecondValue
-
-  /** How far the simulation currently lags behind the wall clock, in milliseconds, measured after each pacing quantum's
-    * advance: ~zero when keeping up. When the lag grows past [[maxCatchUp]] the pacing anchor is rebased, dropping the
-    * debt.
+  /** Achieved speed relative to real time (1.0 is real time), as an exponentially weighted moving average over ~1
+    * second.
     */
-  def lagMs: Double = lagMsValue
+  def achievedSpeed: Double = achievedSpeedValue
+
+  /** How far the simulation currently lags behind the wall clock, measured after each pacing quantum's advance: ~zero
+    * when keeping up. When the lag grows past [[maxCatchUp]] the pacing anchor is rebased, dropping the debt.
+    */
+  def lag: FiniteDuration = lagValue
 
   /** How many times the pacing anchor was rebased since construction (see [[maxCatchUp]]). */
   def rebaseCount: Long = rebaseCountValue.get()
 
   // --- paced loop ---
 
-  private final class PacingAnchor(var tick: Long, var nanos: Long) {
-    def lagMs(now: Long): Double = (now - nanos) / 1e6 - (engine.tick - tick) * 1000.0 / ticksPerSecond
-    def tickAt(now: Long): Long = tick + saturatingTicks(now - nanos, ticksPerSecond)
-    def rebase(now: Long): Unit = { tick = engine.tick; nanos = now }
+  private final class PacingAnchor(var at: SimTime, var nanos: Long) {
+
+    /** Wall-clock debt: elapsed wall time minus the wall time the simulated advance since the anchor should have taken
+      * at this pacing.
+      */
+    def lag(now: Long): FiniteDuration =
+      FiniteDuration(now - nanos, NANOSECONDS) - pacing.wallTime(engine.now - at)
+
+    def timeAt(now: Long): SimTime = at + pacing.simTime(FiniteDuration(now - nanos, NANOSECONDS))
+
+    def rebase(now: Long): Unit = { at = engine.now; nanos = now }
   }
 
   private def realtimeLoop(gen: Long): Unit = {
     simThread = Thread.currentThread()
-    val anchor = new PacingAnchor(engine.tick, nanoTime())
+    val anchor = new PacingAnchor(engine.now, nanoTime())
     var prevNanos = anchor.nanos
-    var prevTick = anchor.tick
+    var prevAt = anchor.at
     var haveRateSample = false
     while (running.get() && generation.get() == gen) {
       val now = nanoTime()
       // one poll quantum of debt is the steady state, so only debt beyond it counts against maxCatchUp
-      if (anchor.lagMs(now) > maxCatchUpMs + QuantumMillis) {
+      if (anchor.lag(now) > maxCatchUp + QuantumMillis.millis) {
         anchor.rebase(now)
         rebaseCountValue.incrementAndGet()
       }
       drain(anchor)
-      engine.runTo(anchor.tickAt(now))
+      engine.runTo(anchor.timeAt(now))
       pollEngineFaults()
       // Lag after advancing to the deadline: ~zero when keeping up, however small maxCatchUp is. The max guards
-      // float noise and stamped drives landing past the deadline.
-      lagMsValue = math.max(0.0, anchor.lagMs(nanoTime()))
+      // rounding and stamped drives landing past the deadline.
+      val lagNow = anchor.lag(nanoTime())
+      lagValue = if (lagNow > Duration.Zero) lagNow else Duration.Zero
       // Pacing diagnostics, simulation thread only.
       val dtNanos = now - prevNanos
-      val dTicks = engine.tick - prevTick
+      val dSim = engine.now - prevAt
       if (dtNanos > 0) {
-        val instant = dTicks.toDouble / dtNanos * 1000000000.0
-        val alpha = math.min(1.0, dtNanos / 1000000000.0) // ~1 s EWMA window
-        achievedTicksPerSecondValue =
-          if (haveRateSample) achievedTicksPerSecondValue + alpha * (instant - achievedTicksPerSecondValue)
+        val instant = Pacing.RealTime.wallTime(dSim).toNanos.toDouble / dtNanos
+        val alpha = math.min(1.0, FiniteDuration(dtNanos, NANOSECONDS).toUnit(SECONDS)) // ~1 s EWMA window
+        achievedSpeedValue =
+          if (haveRateSample) achievedSpeedValue + alpha * (instant - achievedSpeedValue)
           else instant
         haveRateSample = true
       }
       prevNanos = now
-      prevTick = engine.tick
+      prevAt = engine.now
       published.set(engine.snapshot)
       dispatchNotifications()
       try {
@@ -404,30 +411,22 @@ class LiveSim(
     }
   }
 
-  /** Apply one inbox entry. A stamped drive is advanced to its offer tick first — the sim time corresponding to the
-    * wall-clock instant it was offered — so drives land in sim time when they were driven in wall-clock time, even if
-    * the simulation thread was starved while they queued. The `max` keeps the engine from ever moving backwards: a
-    * stale stamp (an offer predating the pacing anchor — including one predating a rebase of the anchor — or a
-    * nanosecond race where the loop iterated between the `set` call and the enqueue) falls back to applying at the
-    * current tick, exactly the case where the simulation is not starved anyway. Unstamped entries apply at the current
-    * tick.
+  /** Apply one inbox entry. A stamped drive is advanced to its offer instant first — the simulated time corresponding
+    * to the wall-clock instant it was offered — so drives land in simulated time when they were driven in wall-clock
+    * time, even if the simulation thread was starved while they queued. The comparison keeps the engine from ever
+    * moving backwards: a stale stamp (an offer predating the pacing anchor — including one predating a rebase of the
+    * anchor — or a nanosecond race where the loop iterated between the `set` call and the enqueue) falls back to
+    * applying at the current instant, exactly the case where the simulation is not starved anyway. Unstamped entries
+    * apply at the current instant.
     */
   private def applyEntry(entry: InboxEntry, anchor: PacingAnchor): Unit = {
     entry.offerNanos match {
       case Some(nanos) =>
-        val stampTick = anchor.tickAt(nanos)
-        if (stampTick > engine.tick) engine.runTo(stampTick)
+        val stamp = anchor.timeAt(nanos)
+        if (stamp > engine.now) engine.runTo(stamp)
       case None => ()
     }
     entry.action(engine)
-  }
-
-  private def saturatingTicks(elapsedNanos: Long, ticksPerSecond: Long): Long = {
-    val elapsedSeconds = elapsedNanos / 1000000000L
-    if (elapsedSeconds > (Long.MaxValue - 1) / ticksPerSecond) Long.MaxValue
-    else
-      elapsedSeconds * ticksPerSecond +
-        (elapsedNanos % 1000000000L) * ticksPerSecond / 1000000000L
   }
 
   // --- internals ---

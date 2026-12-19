@@ -44,7 +44,7 @@ class ProgrammerSpec extends BaseSpec {
   "Programmer.load" should {
 
     "leave prog released and the write line low after loading" in withLiveSap1(prog) { (sap1, sim) =>
-      Await.result(Programmer.load(sim, sap1.ramIn, prog, sap1.phaseBoundMs), Duration(60, "s"))
+      Await.result(Programmer.load(sim, sap1.ramIn, prog, sap1.phaseBoundWall), Duration(60, "s"))
 
       // Black-box: only the peripheral's own input ports are observed, never RAM internals.
       sim.get(sap1.ramIn.prog) must beEqualTo(Some(false))
@@ -53,7 +53,7 @@ class ProgrammerSpec extends BaseSpec {
 
     "reject a program that does not fit in RAM" in withLiveSap1(prog) { (sap1, sim) =>
       val tooLong = List.fill(17)(Data(0))
-      Await.result(Programmer.load(sim, sap1.ramIn, tooLong, sap1.phaseBoundMs), Duration(60, "s")) must
+      Await.result(Programmer.load(sim, sap1.ramIn, tooLong, sap1.phaseBoundWall), Duration(60, "s")) must
         throwAn[IllegalArgumentException]
     }
   }
@@ -71,8 +71,8 @@ class ProgrammerSpec extends BaseSpec {
       // Regression: the tap-based protocol corrupted cells on the second load when the
       // decoder's address transients overlapped the write pulse. The phase-bound protocol
       // holds write low across every address change, so the second load is harmless.
-      Await.result(Programmer.load(sim, sap1.ramIn, prog, sap1.phaseBoundMs), Duration(60, "s"))
-      Await.result(Programmer.load(sim, sap1.ramIn, prog, sap1.phaseBoundMs), Duration(60, "s"))
+      Await.result(Programmer.load(sim, sap1.ramIn, prog, sap1.phaseBoundWall), Duration(60, "s"))
+      Await.result(Programmer.load(sim, sap1.ramIn, prog, sap1.phaseBoundWall), Duration(60, "s"))
 
       val stopped = runToHalt(sap1, sim)
       stopped.isRunning must beFalse

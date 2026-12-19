@@ -1,6 +1,6 @@
 package computer.sap1
 
-import scala.concurrent.duration.Duration
+import scala.concurrent.duration.*
 import scala.concurrent.{Await, ExecutionContext, Future}
 
 import component.BuilderAPI.*
@@ -34,19 +34,21 @@ case class SAP1(prog: List[MemEntry], debug: Boolean = false) {
 
   // The demo paces the reference simulator well above real time, so that a
   // derived wall-clock phase bound comfortably covers gate propagation.
-  private val ticksPerSecond = 100000
+  private val pacing: Pacing = Pacing(100.us, per = 1.second)
 
-  /** Conservative hardware-style phase bound, in simulation ticks: every combinational path settles within (components
-    * + wires + 1) gate/wire delays of its inputs changing, so holding one bound guarantees the previous drive has
-    * propagated everywhere. The short-circuit tolerance is excluded: it only governs multi-driver conflicts, not
-    * propagation. Exposed for engine-native drivers (e.g. benchmarks) that cannot use the wall-clock paced [[Sim]]
-    * protocol.
+  /** Conservative hardware-style phase bound: every combinational path settles within (components + wires + 1)
+    * gate/wire delays of its inputs changing, so holding one bound guarantees the previous drive has propagated
+    * everywhere. The short-circuit tolerance is excluded: it only governs multi-driver conflicts, not propagation.
+    * Exposed for engine-native drivers (e.g. benchmarks) that cannot use the wall-clock paced [[Sim]] protocol.
     */
-  val phaseBoundTicks: Long =
-    (circuit.components.size + circuit.wires.size + 1).toLong * math.max(conf.gateDelay, conf.wireDelay)
+  val phaseBound: SimDuration =
+    Ordering[SimDuration].max(
+      conf.gateDelay,
+      conf.wireDelay
+    ) * (circuit.components.size + circuit.wires.size + 1).toLong
 
-  /** The same conservative bound as [[phaseBoundTicks]], in wall-clock milliseconds through the simulator's pace. */
-  val phaseBoundMs: Long = (phaseBoundTicks * 1000 + ticksPerSecond - 1) / ticksPerSecond
+  /** The same conservative bound as [[phaseBound]], in wall-clock time through the simulator's pace. */
+  val phaseBoundWall: FiniteDuration = pacing.wallTime(phaseBound)
 
   private val clkOut = index.ports("sap1.clock.out")
   private val ringOut = index.buses("sap1.sequencer.ringCounter.out")
@@ -56,7 +58,7 @@ case class SAP1(prog: List[MemEntry], debug: Boolean = false) {
     * propagates everywhere before anything is driven.
     */
   def setup(using ExecutionContext): Future[Sim] = {
-    val sim = RefSim(circuit, conf, ticksPerSecond = ticksPerSecond)
+    val sim = RefSim(circuit, conf, pacing = pacing)
     sim.start()
     sim.set(clkSig, false)
     sim.set(clr, false)
@@ -66,7 +68,7 @@ case class SAP1(prog: List[MemEntry], debug: Boolean = false) {
       )
       .flatMap { _ =>
         sim.set(clr, true)
-        Sync.after(phaseBoundMs).map(_ => sim)
+        Sync.after(phaseBoundWall).map(_ => sim)
       }
   }
 
@@ -105,7 +107,7 @@ case class SAP1(prog: List[MemEntry], debug: Boolean = false) {
   def run(using ExecutionContext): Future[Sim] =
     for {
       sim <- setup
-      _ <- Programmer.load(sim, ramIn, prog, phaseBoundMs)
+      _ <- Programmer.load(sim, ramIn, prog, phaseBoundWall)
       sim2 <- execute(sim)
     } yield sim2
 
@@ -114,7 +116,7 @@ case class SAP1(prog: List[MemEntry], debug: Boolean = false) {
     */
   def execute(sim: Sim)(using ExecutionContext): Future[Sim] =
     for {
-      _ <- Sync.after(phaseBoundMs)
+      _ <- Sync.after(phaseBoundWall)
       _ <- clockUntilHalt(sim)
     } yield {
       sim.stop()
@@ -131,7 +133,7 @@ case class SAP1(prog: List[MemEntry], debug: Boolean = false) {
           if (sim.get(hlt) == Some(true)) Future.successful(())
           else {
             sim.set(clkSig, false)
-            Sync.after(phaseBoundMs).flatMap(_ => loop(!expectHigh))
+            Sync.after(phaseBoundWall).flatMap(_ => loop(!expectHigh))
           }
         }
     }

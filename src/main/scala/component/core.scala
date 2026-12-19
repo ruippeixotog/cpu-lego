@@ -15,13 +15,21 @@ def nand(in1: Port, in2: Port): Spec[Port] = newSpec {
 
 /** A clock signal (https://en.wikipedia.org/wiki/Clock_signal).
   *
-  * Toggles every `halfPeriod` ticks, starting at `initialLevel` at t=0.
+  * Toggles every `halfPeriod`, starting at `initialLevel` at power-on.
   */
-def clock(halfPeriod: Int, initialLevel: Boolean = true): Spec[Port] = newSpec {
+def clock(halfPeriod: SimDuration, initialLevel: Boolean = true): Spec[Port] = newSpec {
   val out = new Port()
   summon[BuilderEnv].add("impl", Clock(halfPeriod, out, initialLevel))
   out
 }
+
+/** A clock signal running at `freq`, starting at `initialLevel` at power-on. The half-period is
+  * [[Frequency.halfPeriod]]: rounded to the nearest tick, at least one tick.
+  */
+def clock(freq: Frequency, initialLevel: Boolean): Spec[Port] =
+  clock(freq.halfPeriod, initialLevel)
+
+def clock(freq: Frequency): Spec[Port] = clock(freq, initialLevel = true)
 
 /** A switch enabling three-state logic (https://en.wikipedia.org/wiki/Three-state_logic).
   */

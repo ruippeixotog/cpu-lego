@@ -32,6 +32,8 @@ The project is organized into the following packages:
 - `computer`: the classes needed to program and run computers. 
 - `simulator`: the implementation of the digital circuit simulator.
 
+Simulated time is typed: durations are `SimDuration` (`490.ns`, `4.us`), instants are `SimTime`, clock frequencies are `Frequency` (`1.0205.MHz`), and wall-clock durations stay `FiniteDuration`. The time base (1 tick = 1 ns) is defined once, in `core.TimeBase`; the only conversion between simulated and wall-clock time is a `Pacing`, the gear ratio a live simulation runs at (`Pacing.RealTime` is real time).
+
 It makes heavy use of two features introduced by Scala 3:
 
 - [Context functions](https://docs.scala-lang.org/scala3/reference/contextual/context-functions.html): `Spec[A]` is an alias for a context function `BuilderEnv ?=> A` (a function that receives a given instance of a `BuilderEnv` and returns an `A`). This allowed me to hide away the mutable machinery needed to represent a component graph and expose only component blueprints fully focused on composition with zero boilerplate.

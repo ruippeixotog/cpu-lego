@@ -1,7 +1,8 @@
 package simulator
 
-import java.util.concurrent.{Executors, ThreadFactory, TimeUnit}
+import java.util.concurrent.{Executors, ThreadFactory}
 
+import scala.concurrent.duration.{FiniteDuration, NANOSECONDS}
 import scala.concurrent.{ExecutionContext, Future, Promise}
 
 import core.*
@@ -31,12 +32,12 @@ object Sync {
 
   private val scheduler = Executors.newSingleThreadScheduledExecutor(daemonThreads("sim-sync-after"))
 
-  /** A Future completing after `ms` wall-clock milliseconds. Hardware-style phase timing: a real peripheral holds a
-    * level for a minimum pulse width with a timer; this is that timer.
+  /** A Future completing after `d` of wall-clock time. Hardware-style phase timing: a real peripheral holds a level for
+    * a minimum pulse width with a timer; this is that timer.
     */
-  def after(ms: Long)(using ExecutionContext): Future[Unit] = {
+  def after(d: FiniteDuration)(using ExecutionContext): Future[Unit] = {
     val p = Promise[Unit]()
-    scheduler.schedule((() => p.trySuccess(())): Runnable, ms, TimeUnit.MILLISECONDS)
+    scheduler.schedule((() => p.trySuccess(())): Runnable, d.toNanos, NANOSECONDS)
     p.future
   }
 

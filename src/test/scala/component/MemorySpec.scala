@@ -20,8 +20,8 @@ class MemorySpec extends BaseSpec with SequentialScenarios {
   "A latchClocked" should {
 
     "start unset" in {
-      val ((q, nq), comp) = buildComponent { latchClocked(new Port, new Port, clock(100)) }
-      val sim = GateProcessor.setupAndRun(comp, Some(1000))
+      val ((q, nq), comp) = buildComponent { latchClocked(new Port, new Port, clock(100.ns)) }
+      val sim = GateProcessor.setupAndRun(comp, Some(SimTime.Zero + 1.us))
       sim.get(q) must beNone
       sim.get(nq) must beNone
     }
@@ -58,7 +58,7 @@ class MemorySpec extends BaseSpec with SequentialScenarios {
 
     "retain its original value when both S and R are Low" in {
       val set, reset = new Port
-      val ((q, nq), comp) = buildComponent { latchClocked(set, reset, clock(100)) }
+      val ((q, nq), comp) = buildComponent { latchClocked(set, reset, clock(100.ns)) }
 
       def setInputs(s: Boolean, r: Boolean)(sim: GateProcessor) =
         sim.set(set, s).set(reset, r)
@@ -210,22 +210,22 @@ class MemorySpec extends BaseSpec with SequentialScenarios {
   "A dLatch" should {
 
     "start unset" in {
-      val ((q, nq), comp) = buildComponent { dLatch(new Port, clock(100)) }
-      val sim = GateProcessor.setupAndRun(comp, Some(1000))
+      val ((q, nq), comp) = buildComponent { dLatch(new Port, clock(100.ns)) }
+      val sim = GateProcessor.setupAndRun(comp, Some(SimTime.Zero + 1.us))
       sim.get(q) must beNone
       sim.get(nq) must beNone
     }
 
     "be set to the input on positive edge trigger" in forAll { (in: LogicLevel) =>
-      val ((q, nq), comp) = buildComponent { dLatch(in, clock(100)) }
-      val sim = GateProcessor.setupAndRun(comp, Some(250))
+      val ((q, nq), comp) = buildComponent { dLatch(in, clock(100.ns)) }
+      val sim = GateProcessor.setupAndRun(comp, Some(SimTime.Zero + 250.ns))
       sim.get(q) must beSome(in.toBool)
       sim.get(nq) must beSome(!in.toBool)
     }
 
     "retain its original value outside positive edges" in {
       val in = new Port
-      val ((q, nq), comp) = buildComponent { dLatch(in, clock(100)) }
+      val ((q, nq), comp) = buildComponent { dLatch(in, clock(100.ns)) }
 
       runPlan(
         comp,
@@ -263,15 +263,15 @@ class MemorySpec extends BaseSpec with SequentialScenarios {
   "A jkFlipFlop" should {
 
     "start unset" in {
-      val ((q, nq), comp) = buildComponent { jkFlipFlop(new Port, new Port, clock(100), High) }
-      val sim = GateProcessor.setupAndRun(comp, Some(1000))
+      val ((q, nq), comp) = buildComponent { jkFlipFlop(new Port, new Port, clock(100.ns), High) }
+      val sim = GateProcessor.setupAndRun(comp, Some(SimTime.Zero + 1.us))
       sim.get(q) must beNone
       sim.get(nq) must beNone
     }
 
     "toggle the output when both inputs are High" in {
       val j, k, clear = newPort()
-      val ((q, nq), comp) = buildComponent { jkFlipFlop(j, k, clock(100), clear) }
+      val ((q, nq), comp) = buildComponent { jkFlipFlop(j, k, clock(100.ns), clear) }
 
       def setInput(set: Boolean, reset: Boolean)(sim: GateProcessor) =
         sim.set(j, set).set(k, reset)
@@ -324,8 +324,8 @@ class MemorySpec extends BaseSpec with SequentialScenarios {
 
     "start unset" in forAll(Gen.choose(1, 20)) { n =>
       val ins = newBus(n)
-      val (outs, comp) = buildComponent { register(ins, Low, clock(100)) }
-      val sim = GateProcessor.setupAndRun(comp, Some(1000))
+      val (outs, comp) = buildComponent { register(ins, Low, clock(100.ns)) }
+      val sim = GateProcessor.setupAndRun(comp, Some(SimTime.Zero + 1.us))
       foreach(outs) { out => sim.get(out) must beNone }
     }
 
@@ -335,14 +335,14 @@ class MemorySpec extends BaseSpec with SequentialScenarios {
     }
 
     "remain unset while load is Low" in forAll { (ins: Vector[LogicLevel]) =>
-      val (outs, comp) = buildComponent { register(ins, Low, clock(100)) }
-      val sim = GateProcessor.setupAndRun(comp, Some(1000))
+      val (outs, comp) = buildComponent { register(ins, Low, clock(100.ns)) }
+      val sim = GateProcessor.setupAndRun(comp, Some(SimTime.Zero + 1.us))
       foreach(outs) { out => sim.get(out) must beNone }
     }
 
     "be set to the input on clock positive edge when load is High" in forAll { (ins: Vector[LogicLevel]) =>
-      val (outs, comp) = buildComponent { register(ins, High, clock(100)) }
-      val sim = GateProcessor.setupAndRun(comp, Some(250))
+      val (outs, comp) = buildComponent { register(ins, High, clock(100.ns)) }
+      val sim = GateProcessor.setupAndRun(comp, Some(SimTime.Zero + 250.ns))
       sim.get(outs).sequence must beSome.which { bools =>
         bools must beEqualTo(ins.map(_.toBool))
       }
@@ -356,7 +356,7 @@ class MemorySpec extends BaseSpec with SequentialScenarios {
     "retain its original value outside positive edges or when load is Low" in {
       val ins = newBus(4)
       val load = newPort()
-      val (outs, comp) = buildComponent { register(ins, load, clock(100)) }
+      val (outs, comp) = buildComponent { register(ins, load, clock(100.ns)) }
 
       def setInputs(load0: Boolean, ins0: List[Boolean])(sim: GateProcessor) = {
         val st0 = sim.set(load, load0)
@@ -426,7 +426,7 @@ class MemorySpec extends BaseSpec with SequentialScenarios {
 
     "count the number of clock cycles when count is High" in {
       val clear = newPort()
-      val (outs, comp) = buildComponent { counter(2, High, clock(100), clear) }
+      val (outs, comp) = buildComponent { counter(2, High, clock(100.ns), clear) }
       outs.ports must haveLength(2)
 
       def getOutAsInt(sim: GateProcessor): Option[Int] =

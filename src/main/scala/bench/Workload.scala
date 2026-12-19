@@ -6,8 +6,8 @@ import simulator.{Circuit, Config, Engine}
 /** A benchmark workload: a circuit plus an engine-native driver that exercises it.
   *
   * Workloads are black-box with respect to the engine: the driver only uses the [[Engine]] interface
-  * (set/get/runTo/step/watch/tick), never simulator internals, so the same workload measures any engine Bench builds
-  * for it.
+  * (set/get/runTo/step/watch/now), never simulator internals, so the same workload measures any engine Bench builds for
+  * it.
   */
 trait Workload {
 

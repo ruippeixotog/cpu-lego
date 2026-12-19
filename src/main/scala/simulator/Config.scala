@@ -1,16 +1,18 @@
 package simulator
 
-/** Gate-level simulation delays, in ticks.
+import core.*
+
+/** Gate-level simulation delays, in simulated time.
   *
   * @param wireDelay
-  *   ticks for a driven value to propagate through a wire group
+  *   simulated time for a driven value to propagate through a wire group
   * @param gateDelay
-  *   ticks for a gate to react to an input change
+  *   simulated time for a gate to react to an input change
   * @param scTolerance
-  *   ticks to wait before reporting a short-circuit on a multiply-driven wire group
+  *   simulated time to wait before reporting a short-circuit on a multiply-driven wire group
   */
-case class Config(wireDelay: Int, gateDelay: Int, scTolerance: Int)
+case class Config(wireDelay: SimDuration, gateDelay: SimDuration, scTolerance: SimDuration)
 
 object Config {
-  val default = Config(1, 1, 50)
+  val default = Config(1.ns, 1.ns, 50.ns)
 }

@@ -59,10 +59,10 @@ class VerilogWriterSpec extends Specification {
 
     "exclude clocks, leaving a comment with the half period" in {
       val clk = new Port
-      val top = CompositeComponent("top", Map("c" -> Clock(10, clk)), Nil, Map())
+      val top = CompositeComponent("top", Map("c" -> Clock(10.ns, clk)), Nil, Map())
 
       val v = VerilogWriter.write(Netlist(top), "clkonly")
-      v must contain("// clock with half period 10 ticks")
+      v must contain("// clock with half period 10 ns")
       v must not(contain("always"))
       v must not(contain("initial"))
     }
@@ -127,14 +127,14 @@ class VerilogWriterSpec extends Specification {
       val clk = new Port
       val top = CompositeComponent(
         "top",
-        Map("c" -> Clock(5, clk)),
+        Map("c" -> Clock(5.ns, clk)),
         Nil,
         Map("clk" -> (Option.empty[Direction], clk))
       )
 
       val v = VerilogWriter.write(Netlist(top), "clkdrv")
       v must contain("input clk")
-      v must contain("// clock with half period 5 ticks driving clk")
+      v must contain("// clock with half period 5 ns driving clk")
     }
 
     "escape hierarchical names that are not legal Verilog identifiers" in {

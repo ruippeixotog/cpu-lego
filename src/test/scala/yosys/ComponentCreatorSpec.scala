@@ -48,13 +48,13 @@ class ComponentCreatorSpec extends BaseSpec with SequentialScenarios {
     s"$desc" should {
       "start unset" in {
         val (q, comp) = buildComponent { dLatch(cc, new Port(), new Port(), new Port()) }
-        val sim = GateProcessor.setupAndRun(comp, Some(1000))
+        val sim = GateProcessor.setupAndRun(comp, Some(SimTime.Zero + 1.us))
         sim.get(q) must beNone
       }
 
       "be set to the input when enable is high" in forAll { (in: LogicLevel) =>
         val (q, comp) = buildComponent { dLatch(cc, in, High, High) }
-        val sim = GateProcessor.setupAndRun(comp, Some(1000))
+        val sim = GateProcessor.setupAndRun(comp, Some(SimTime.Zero + 1.us))
         sim.get(q) must beSome(in.toBool)
       }
 
