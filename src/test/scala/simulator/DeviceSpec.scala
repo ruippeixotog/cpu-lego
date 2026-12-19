@@ -128,10 +128,74 @@ class DeviceSpec extends BaseSpec {
       sim2.runTo(4).get(out) must beNone
     }
 
-    "reject a drive delay below 1" in {
+    "reject a drive delay below 1, recording the failure as a fault" in {
       val p = new Port
       val dev = recordingDevice(ctx => ctx.drive(p, Some(true), 0))
-      emptyProcessor.attach(dev) must throwA[IllegalArgumentException]
+      val sim = emptyProcessor.attach(dev).runTo(10)
+      sim.get(p) must beNone
+      sim.faults must contain(beLike { case Fault.DeviceFailure(_, e) =>
+        e must beAnInstanceOf[IllegalArgumentException]
+      })
+    }
+
+    "record a throwing callback as a fault, run the other callbacks, and stay attached" in {
+      val seen = ListBuffer.empty[String]
+      val p = new Port
+      var calls = 0
+      val dev = recordingDevice(ctx =>
+        ctx.onRise(p) {
+          calls += 1
+          if (calls == 1) throw new RuntimeException("boom")
+          seen += "second rise"
+        }
+      )
+      val other = recordingDevice(ctx => ctx.onRise(p)(seen += "other"))
+      val sim = emptyProcessor
+        .attach(dev)
+        .attach(other)
+        .set(p, true)
+        .run()
+        .set(p, false)
+        .run()
+        .set(p, true)
+        .run()
+      seen.toList must beEqualTo(List("other", "second rise", "other"))
+      sim.faults must contain(beLike { case Fault.DeviceFailure(_, e) =>
+        e.getMessage must beEqualTo("boom")
+      })
+    }
+
+    "record a throwing onAttach as a fault and stay attached" in {
+      val seen = ListBuffer.empty[String]
+      val p = new Port
+      val dev = recordingDevice(ctx => {
+        ctx.onRise(p)(seen += "rise")
+        throw new RuntimeException("boom")
+      })
+      val sim = emptyProcessor.attach(dev).set(p, true).run()
+      seen.toList must beEqualTo(List("rise"))
+      sim.faults must contain(beLike { case Fault.DeviceFailure(_, e) =>
+        e.getMessage must beEqualTo("boom")
+      })
+    }
+
+    "record a throwing onDetach as a fault and still detach" in {
+      val in, out = new Port
+      val dev = recordingDevice(
+        ctx => ctx.onRise(in)(ctx.drive(out, Some(true), 1)),
+        () => throw new RuntimeException("boom")
+      )
+      val engine = new GateEngine(emptyProcessor)
+      val handle = engine.attach(dev)
+      engine.set(in, Some(true))
+      engine.runTo(1)
+      engine.get(out) must beSome(true)
+      handle.detach()
+      engine.runTo(3)
+      engine.get(out) must beNone
+      engine.faults must contain(beLike { case Fault.DeviceFailure(_, e) =>
+        e.getMessage must beEqualTo("boom")
+      })
     }
 
     "report contention between a device and a gate as a fault" in {
