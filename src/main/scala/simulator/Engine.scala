@@ -7,8 +7,10 @@ import core.*
   */
 private[simulator] object PackedBus {
 
-  def requireWidth(bus: Ports): Unit =
-    require(bus.length <= 64, s"packed bus access supports at most 64 bits, got ${bus.length}")
+  // Not `require`: its by-name message allocates a closure per call, which packed reads must not do.
+  inline def requireWidth(bus: Ports): Unit =
+    if (bus.length > 64)
+      throw new IllegalArgumentException(s"packed bus access supports at most 64 bits, got ${bus.length}")
 }
 
 /** A read-only, immutable view of an [[Engine]]'s state.

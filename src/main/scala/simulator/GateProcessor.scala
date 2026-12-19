@@ -660,7 +660,7 @@ private[simulator] final class DeviceContextImpl(val device: Device) extends Dev
   def read(port: Port): Option[Boolean] = current.get(port)
 
   def drive(port: Port, value: Option[Boolean], delay: Int = 1): Unit = {
-    require(delay >= 1, "delay must be >= 1")
+    if (delay < 1) throw new IllegalArgumentException("delay must be >= 1")
     current = current.driveDevice(this, port, value, delay)
   }
 
@@ -672,7 +672,7 @@ private[simulator] final class DeviceContextImpl(val device: Device) extends Dev
 
   override def driveBits(bus: Ports, bits: Long, mask: Long, delay: Int): Unit = {
     PackedBus.requireWidth(bus)
-    require(delay >= 1, "delay must be >= 1")
+    if (delay < 1) throw new IllegalArgumentException("delay must be >= 1")
     current = current.driveDeviceBits(this, bus, bits, mask, delay)
   }
 
