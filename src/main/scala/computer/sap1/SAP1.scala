@@ -36,6 +36,10 @@ case class SAP1(prog: List[MemEntry], debug: Boolean = false) {
   // derived wall-clock phase bound comfortably covers gate propagation.
   private val pacing: Pacing = Pacing(100.us, per = 1.second)
 
+  // Device mode paces far faster: the programmer and clock protocols run in simulated time, so pacing changes only
+  // how fast simulated time passes, never what happens in it.
+  private val devicePacing: Pacing = Pacing(10.ms, per = 1.second)
+
   /** Conservative hardware-style phase bound: every combinational path settles within (components + wires + 1)
     * gate/wire delays of its inputs changing, so holding one bound guarantees the previous drive has propagated
     * everywhere. The short-circuit tolerance is excluded: it only governs multi-driver conflicts, not propagation.
@@ -49,6 +53,11 @@ case class SAP1(prog: List[MemEntry], debug: Boolean = false) {
 
   /** The same conservative bound as [[phaseBound]], in wall-clock time through the simulator's pace. */
   val phaseBoundWall: FiniteDuration = pacing.wallTime(phaseBound)
+
+  /** [[phaseBound]] as a device delay: the phase delay of [[ProgrammerDevice]] and the half period of
+    * [[ClockDriverDevice]] in device mode.
+    */
+  private val phaseDelay: SimDuration = phaseBound
 
   private val clkOut = index.ports("sap1.clock.out")
   private val ringOut = index.buses("sap1.sequencer.ringCounter.out")
@@ -69,6 +78,34 @@ case class SAP1(prog: List[MemEntry], debug: Boolean = false) {
       .flatMap { _ =>
         sim.set(clr, true)
         Sync.after(phaseBoundWall).map(_ => sim)
+      }
+  }
+
+  /** A live simulation for device mode: like [[setup]], but paced at the device rate and with a [[ClockDriverDevice]]
+    * and a [[ProgrammerDevice]] attached before the simulation starts, so the devices own `clkSig` and the `ramIn`
+    * lines from power-on and the host never drives them — no line is ever left floating between host and device. The
+    * reset sequence is the same; programming and clocking then run in simulated time through [[loadDevices]] and
+    * [[executeDevices]].
+    */
+  def setupDevices(using ExecutionContext): Future[(Sim, ClockDriverDevice, ProgrammerDevice)] = {
+    val sim = RefSim(circuit, conf, pacing = devicePacing)
+    val clock = new ClockDriverDevice(clkSig, hlt, phaseDelay)
+    val programmer = new ProgrammerDevice(ramIn, phaseDelay)
+    sim.attach(clock)
+    sim.attach(programmer)
+    sim.start()
+    sim.set(clr, false)
+    Sync
+      .awaitCondition(sim, clkOut +: ringOut)(
+        sim.get(clkOut) == Some(false) && sim.get(ringOut) == Vector.fill(6)(Some(false)).updated(0, Some(true))
+      )
+      .flatMap { _ =>
+        sim.set(clr, true)
+        // One phase bound at the device pace, so the release has propagated in simulated time before anything is
+        // driven, exactly as in setup.
+        Sync
+          .after(devicePacing.wallTime(phaseBound))
+          .map(_ => (sim, clock, programmer))
       }
   }
 
@@ -97,7 +134,7 @@ case class SAP1(prog: List[MemEntry], debug: Boolean = false) {
   }
 
   /** Load the program and bit-bang the clock until it halts. Returns a Future of the stopped simulator, still readable
-    * via get.
+    * via get. The device-mode counterpart is [[runDevices]].
     *
     * The clock protocol is observational: each rising edge of the driven clock is followed until the derived clock
     * toggles — or the halt line asserts, which freezes the derived clock — then the driven clock is released for one
@@ -122,6 +159,62 @@ case class SAP1(prog: List[MemEntry], debug: Boolean = false) {
       sim.stop()
       sim
     }
+
+  /** Load `entries` through the [[ProgrammerDevice]] attached by [[setupDevices]]: queue the program, pulse its start
+    * pin, and complete once the device has stored it and `prog`/`write` read low. The device keeps holding the `ramIn`
+    * lines afterwards, so loading again is another pulse, with no line ever floating in between.
+    */
+  def loadDevices(sim: Sim, programmer: ProgrammerDevice, entries: List[MemEntry] = prog)(using
+      ExecutionContext
+  ): Future[Unit] = {
+    val done = programmer.load(entries)
+    sim.set(programmer.start, true)
+    // Lower start and observe it low before completing, so the next load's raise is a real rising edge.
+    done.transformWith { result =>
+      sim.set(programmer.start, false)
+      Sync
+        .awaitCondition(sim, Seq(programmer.start, ramIn.prog, ramIn.write))(
+          sim.get(programmer.start) == Some(false) && sim.get(ramIn.prog) == Some(false) &&
+            sim.get(ramIn.write) == Some(false)
+        )
+        .transform(_ => result)
+    }
+  }
+
+  /** Run `clock` — the driver attached by [[setupDevices]] — until the program halts. Returns a Future of the stopped
+    * simulator, still readable via get. The device-mode counterpart of [[execute]].
+    */
+  def executeDevices(sim: Sim, clock: ClockDriverDevice)(using ExecutionContext): Future[Sim] = {
+    val debugWatch =
+      if (debug) {
+        var lastClk: Option[Boolean] = None
+        Some(sim.watch(clkOut) { update =>
+          if (update.value != lastClk) {
+            lastClk = update.value
+            printState(sim)
+          }
+        })
+      } else None
+    sim.set(clock.run, true)
+    clock.done
+      .flatMap(_ => Sync.awaitCondition(sim, Seq(hlt))(sim.get(hlt) == Some(true)))
+      .map { _ =>
+        debugWatch.foreach(_.close())
+        sim.stop()
+        sim
+      }
+  }
+
+  /** Load the program and clock it to halt entirely through devices: [[setupDevices]], [[loadDevices]],
+    * [[executeDevices]]. Deterministic in simulated time and paced far above the wall-clock [[run]], so it finishes
+    * sooner; the stopped simulator is still readable via get.
+    */
+  def runDevices(using ExecutionContext): Future[Sim] =
+    for {
+      (sim, clock, programmer) <- setupDevices
+      _ <- loadDevices(sim, programmer)
+      sim2 <- executeDevices(sim, clock)
+    } yield sim2
 
   private def clockUntilHalt(sim: Sim)(using ExecutionContext): Future[Unit] = {
     def loop(expectHigh: Boolean): Future[Unit] = {
@@ -161,9 +254,19 @@ object SAP1 {
   )
 }
 
-object SAP1App extends App {
-  given ExecutionContext = ExecutionContext.global
+/** The SAP-1 demo. With `--devices`, programming and clocking run through [[ProgrammerDevice]] and
+  * [[ClockDriverDevice]] instead of the wall-clock protocol.
+  */
+object SAP1App {
+  def main(args: Array[String]): Unit = {
+    given ExecutionContext = ExecutionContext.global
 
-  val sap1 = SAP1(SAP1.demoProg, debug = true)
-  println(Await.result(sap1.run, Duration.Inf).get(sap1.out).render("out: %i"))
+    val sap1 = SAP1(SAP1.demoProg, debug = true)
+    println(
+      Await
+        .result(if (args.contains("--devices")) sap1.runDevices else sap1.run, Duration.Inf)
+        .get(sap1.out)
+        .render("out: %i")
+    )
+  }
 }
