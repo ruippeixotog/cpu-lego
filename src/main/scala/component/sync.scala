@@ -8,11 +8,7 @@ import core.*
   * `resetSync` is the active-High reset, synchronised from [[clockDomain]]'s `resetN` pin; `Low` when the domain has no
   * reset pin.
   */
-final class ClockDomain private[component] (
-    private[component] val clkM: Port,
-    private[component] val clkS: Port,
-    val resetSync: Port
-)
+case class ClockDomain(clkM: Port, clkS: Port, resetSync: Port)
 
 /** Builds a [[ClockDomain]] from `clk`: one shared [[nonOverlapClock]] plus a two-flip-flop reset synchroniser on the
   * active-low `resetN` pin (no pin by default: `resetSync` is `Low` and no synchroniser is built).
@@ -34,7 +30,7 @@ def clockDomain(clk: Port, resetN: Option[Port] = None): Spec[ClockDomain] = new
       val (s2, _) = dLatchWithPhases(s1, clkM, clkS, clear = pin)
       not(s2)
   }
-  new ClockDomain(clkM, clkS, resetSync)
+  ClockDomain(clkM, clkS, resetSync)
 }
 
 /** `sel ? ifHigh : ifLow` per bit. */
