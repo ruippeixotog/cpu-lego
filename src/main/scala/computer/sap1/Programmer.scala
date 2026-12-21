@@ -28,7 +28,8 @@ object Programmer {
     * Every wait is a wall-clock phase bound composed through [[scala.concurrent.Future]]; there are no wire
     * observations and no simulator internals involved. The bound is conservative: it covers the worst-case
     * combinational settling time of the whole circuit, so no level check can complete before the wires have settled.
-    * Returns a Future completing once the whole program is stored and `prog` is released.
+    * Returns a Future completing once the whole program is stored and `prog` is released. The device-mode counterpart
+    * is [[ProgrammerDevice]].
     */
   def load(
       sim: Sim,
