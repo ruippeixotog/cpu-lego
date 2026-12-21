@@ -20,7 +20,7 @@ simulator's flip-flop inference exact. They apply to every hand-written CPU in t
    only — resets raised while the machine is running must use `reg`'s synchronous `syncReset`, which
    wins over the enable.
 5. **No combinational loops outside kit storage elements.** Feedback is allowed only through the
-   kit's flip-flops (`reg`, `syncCounter`, `shiftReg`), whose master-slave structure is the one
+   kit's flip-flops (`reg`, `syncCounter`, `shiftReg`, `regFile`), whose master-slave structure is the one
    analysed loop shape. Anything else that feeds back on itself is a lint error.
 6. **Control lives in ROMs and PLAs where practical.** They are easy to review and the fast
    simulator tabulates them.
@@ -34,10 +34,12 @@ given ClockDomain = dom
 val r = reg(d, en, syncReset = dom.resetSync, resetValue = 0) // power-on reset
 val c = syncCounter(8, en, load, loadValue = 0)
 val s = shiftReg(8, in, en) // dir = High shifts toward the LSB
+val rf = regFile(Seq(readAddr), writeAddr, writeData, writeEn) // 2^writeAddr.length registers
 ```
 
 - `reg` captures on the rising edge of the domain clock.
 - `syncCounter`'s `load` wins over counting and over `en`.
+- `regFile` reads are combinational; its write enable is sampled, like `reg`'s.
 - The existing `register`/`counter` are *not* part of the kit: they predate these rules and stay
   untouched for SAP-1.
 
