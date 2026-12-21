@@ -219,10 +219,7 @@ final case class GateProcessor(
     */
   def attach(device: Device): GateProcessor = attachNew(device)._1
 
-  /** Attach as [[attach]], also returning the new attachment's context — `None` when the device was already attached
-    * and this call created nothing. The context identifies the attachment: it is what a handle detaches through, so a
-    * no-op attach mints no detach authority over the existing attachment.
-    */
+  /** Attach as [[attach]], also returning the new attachment's context, or `None` if none was created. */
   private[simulator] def attachNew(device: Device): (GateProcessor, Option[DeviceContextImpl]) = {
     if (devices.exists(_.device eq device)) (this, None)
     else {
@@ -250,10 +247,7 @@ final case class GateProcessor(
       case Some(ctx) => detachContext(ctx)
     }
 
-  /** Detach the attachment `ctx` identifies, as [[detach]]; a context that is no longer attached — already detached, or
-    * superseded by a re-attachment of the same device — is a no-op, so a stale handle cannot remove an attachment it
-    * did not create.
-    */
+  /** Detach the attachment `ctx` identifies, as [[detach]]; a no-op if it is no longer attached. */
   private[simulator] def detachContext(ctx: DeviceContextImpl): GateProcessor =
     if (!devices.exists(_ eq ctx)) this
     else {

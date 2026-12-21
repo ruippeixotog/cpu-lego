@@ -87,9 +87,7 @@ trait Sim {
     * thread at that instant and reads the current pin levels: no synthetic edges fire for pins that are already high,
     * and initial drives use a delay of at least 1. Detaching through the returned handle cancels the device's pending
     * delayed drives, releases every pin it drives, removes its sensitivities, and then runs `onDetach`, all at the
-    * detach instant. Detach is idempotent, and calling it after the simulation stopped is fine. Attaching an
-    * already-attached device is a no-op, and the handle it returns detaches nothing: only the handle that created an
-    * attachment removes it.
+    * detach instant. Detach is idempotent, and calling it after the simulation stopped is fine.
     *
     * The landing instant of a live attach or detach is not deterministic: it depends on wall-clock timing, so parity
     * between engines does not cover which tick a hot-plug lands on. Device callbacks run on the simulation thread and

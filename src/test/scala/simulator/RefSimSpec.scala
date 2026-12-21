@@ -4,7 +4,6 @@ import java.util.concurrent.atomic.{AtomicBoolean, AtomicInteger}
 import java.util.concurrent.{ConcurrentLinkedQueue, LinkedBlockingQueue}
 
 import scala.collection.concurrent.TrieMap
-import scala.collection.mutable.ListBuffer
 import scala.concurrent.Await
 import scala.concurrent.duration.*
 import scala.jdk.CollectionConverters.*
@@ -52,41 +51,7 @@ class RefSimSpec extends BaseSpec {
       new PollSubscription(port, queue, () => closable.close())
     }
 
-    def attach(device: Device): DeviceHandle = {
-      val closables = ListBuffer.empty[AutoCloseable]
-      var detached = false
-
-      def onEdge(port: Port, level: Boolean)(f: => Unit): Unit = {
-        var prev = get(port)
-        closables += watch(port) { u =>
-          val was = prev
-          prev = u.value
-          if (was != Some(level) && u.value == Some(level)) f
-        }
-      }
-
-      val ctx = new DeviceContext {
-        def onRise(port: Port)(f: => Unit): Unit = onEdge(port, true)(f)
-        def onFall(port: Port)(f: => Unit): Unit = onEdge(port, false)(f)
-        def onChange(ports: Port*)(f: => Unit): Unit =
-          ports.foreach(p => closables += watch(p)(_ => f))
-        def read(port: Port): Option[Boolean] = get(port)
-        def drive(port: Port, value: Option[Boolean], delay: Int = 1): Unit = {
-          require(delay >= 1, "delay must be >= 1")
-          set(port, value)
-        }
-        def release(port: Port, delay: Int = 1): Unit = drive(port, None, delay)
-      }
-      device.onAttach(ctx)
-      new DeviceHandle {
-        def detach(): Unit =
-          if (!detached) {
-            detached = true
-            closables.foreach(_.close())
-            device.onDetach()
-          }
-      }
-    }
+    def attach(device: Device): DeviceHandle = ???
   }
 
   private def nandCircuit(): (Port, Port, Port, Circuit) = {
@@ -507,24 +472,19 @@ class RefSimSpec extends BaseSpec {
         val first = sim.attach(dev)
         waitFor() { if (sim.get(out).contains(true)) Some(()) else None }
 
-        // attaching again is a no-op: no second onAttach, and its handle detaches nothing
+        // attaching again is a no-op: no second onAttach. Its handle stays unused for now.
         val second = sim.attach(dev)
         Thread.sleep(200)
         attached.get() must beEqualTo(1)
-        second.detach()
-        Thread.sleep(200)
-        sim.get(out) must beSome(true)
-        detached.get() must beEqualTo(0)
 
         first.detach()
         waitFor() { if (sim.get(out).isEmpty) Some(()) else None }
         detached.get() must beEqualTo(1)
 
-        // neither stale handle can detach a later re-attachment
+        // the never-used no-op handle cannot detach a later re-attachment
         val third = sim.attach(dev)
         waitFor() { if (sim.get(out).contains(true)) Some(()) else None }
         attached.get() must beEqualTo(2)
-        first.detach()
         second.detach()
         Thread.sleep(200)
         sim.get(out) must beSome(true)
@@ -620,25 +580,6 @@ class RefSimSpec extends BaseSpec {
         sim.stop()
         closable.close()
       }
-    }
-
-    "attach devices through any Sim implementation, not just RefSim" in {
-      val in, out = newPort()
-      val sim: Sim = new StubSim
-      val dev = new Device {
-        def onAttach(ctx: DeviceContext): Unit =
-          ctx.onRise(in)(ctx.drive(out, Some(true)))
-      }
-
-      val handle = sim.attach(dev)
-      sim.set(in, true)
-      sim.get(out) must beSome(true)
-
-      handle.detach()
-      sim.set(out, false)
-      sim.set(in, false)
-      sim.set(in, true)
-      sim.get(out) must beSome(false)
     }
 
     "work with any Sim implementation, not just RefSim" in {

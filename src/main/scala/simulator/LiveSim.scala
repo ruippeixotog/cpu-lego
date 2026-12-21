@@ -39,8 +39,7 @@ import core.*
   *     A drive is never applied in the past: a stale offer time falls back to the current tick.
   *   - [[subscribe]]/[[watch]] observe effective-value changes; each change is delivered exactly once, in simulation
   *     order.
-  *   - [[attach]] hot-plugs a [[Device]]: attach and detach are queued with their offer time like drives, so they take
-  *     effect at the matching simulated instant while running and at the current instant while stopped.
+  *   - [[attach]] hot-plugs a [[Device]] (see [[Sim.attach]]).
   *   - [[start]] runs the simulation paced at `ticksPerSecond` simulation ticks per second of wall-clock time; [[stop]]
   *     halts it. With the default [[FaultPolicy.Halt]] the loop also stops on the first engine fault, completing
   *     [[failure]]; with [[FaultPolicy.Continue]] it runs until `stop` is called.
@@ -216,22 +215,14 @@ class LiveSim(
 
   // --- devices ---
 
-  /** Attach a [[Device]], hot-plug style: the attach is queued with its offer time like a drive and applied by the
-    * simulation thread at the corresponding sim tick, so `onAttach` runs at that instant and reads the current levels.
-    * While stopped the stamp predates the next run's pacing anchor and the attach applies at the current tick — at
-    * power-on before the first [[start]], at tick 0. Attaching an already-attached device is a no-op, and the handle it
-    * returns detaches nothing: only the handle that created an attachment removes it.
-    */
+  /** Attach a [[Device]]; see [[Sim.attach]]. */
   def attach(device: Device): DeviceHandle = {
     val handle = new LiveDeviceHandle
     inbox.offer(InboxEntry(e => handle.attachTo(e, device), Some(nanoTime())))
     handle
   }
 
-  /** A [[DeviceHandle]] over the inbox: detach is queued with its offer time like a drive. Only the first `detach`
-    * queues anything, and it forwards to the engine handle for the attachment this attach created — inert when the
-    * device was already attached — so no handle can detach an attachment it did not create.
-    */
+  /** A [[DeviceHandle]] holding the engine handle its queued attach created. */
   private final class LiveDeviceHandle extends DeviceHandle {
     private val detached = new AtomicBoolean(false)
 

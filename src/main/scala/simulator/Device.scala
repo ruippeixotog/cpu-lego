@@ -20,11 +20,11 @@ import core.*
   * except through the [[DeviceContext]] they were given.
   *
   * Attach and detach are not context operations. Through an [[Engine]] they take effect at the current simulated
-  * instant, outside any callback; through a [[Sim]] they are queued like drives and take effect at the matching
-  * simulated instant (see [[Sim.attach]]). A device attached before the first `runTo` gets `onAttach` at tick 0 and
-  * sees the initial levels. Detach cancels the device's pending drives, releases every pin it drives, removes its
-  * sensitivities, and then runs `onDetach`. An exception from `onAttach`, a callback, or `onDetach` is recorded as a
-  * [[Fault.DeviceFailure]] fault; a device whose `onAttach` or callback throws stays attached.
+  * instant, outside any callback; through a [[Sim]], as [[Sim.attach]] describes. A device attached before the first
+  * `runTo` gets `onAttach` at tick 0 and sees the initial levels. Detach cancels the device's pending drives, releases
+  * every pin it drives, removes its sensitivities, and then runs `onDetach`. An exception from `onAttach`, a callback,
+  * or `onDetach` is recorded as a [[Fault.DeviceFailure]] fault; a device whose `onAttach` or callback throws stays
+  * attached.
   */
 trait Device {
 
