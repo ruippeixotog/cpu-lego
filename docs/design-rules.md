@@ -45,7 +45,8 @@ val rf = regFile(Seq(readAddr), writeAddr, writeData, writeEn) // 2^writeAddr.le
 
 ## Timing contracts
 
-`d`, `en`, `syncReset`, `load` and `dir` must be stable around the rising clock edge, and the clock
+`d`, `en`, `syncReset`, `load`, `dir`, `writeAddr`, `writeData`, `writeEn`, `writeEnLo` and `writeEnHi`
+must be stable around the rising clock edge, and the clock
 must be slow enough for all signals to settle between edges. The asynchronous `resetN` may change at
 any time, but assume nothing about the machine state except after it has been released for two full
 clock edges.

@@ -479,38 +479,49 @@ class SyncSpec extends BaseSpec with SequentialScenarios {
     }
 
     "write bytes independently when byte enables are given" in {
-      forAll(Gen.choose(0, 2)) { a =>
-        val readAddrs = Vector.fill(2)(newBus(a))
-        val writeAddr = newBus(a)
-        val writeData = newBus(16)
-        val writeEn, writeEnLo, writeEnHi, clk = newPort()
-        val (outs, comp) = buildComponent {
-          given ClockDomain = clockDomain(clk)
-          regFile(readAddrs, writeAddr, writeData, writeEn, Some(writeEnLo), Some(writeEnHi))
+      // Both byte enables, or exactly one of them: a half with no byte enable follows `writeEn` alone.
+      def scenario(loGiven: Boolean, hiGiven: Boolean) =
+        forAll(Gen.choose(0, 2)) { a =>
+          val readAddrs = Vector.fill(2)(newBus(a))
+          val writeAddr = newBus(a)
+          val writeData = newBus(16)
+          val writeEn, writeEnLo, writeEnHi, clk = newPort()
+          val (outs, comp) = buildComponent {
+            given ClockDomain = clockDomain(clk)
+            regFile(
+              readAddrs,
+              writeAddr,
+              writeData,
+              writeEn,
+              Option.when(loGiven)(writeEnLo),
+              Option.when(hiGiven)(writeEnHi)
+            )
+          }
+
+          var regs = Vector.fill(1 << a)(Vector.fill(16)(Option.empty[Boolean]))
+          val inputs = readAddrs.flatMap(_.ports) ++ writeAddr.ports ++ writeData.ports
+
+          SequentialScenario(comp)
+            .withPorts(inputs -> false, writeEn -> false, writeEnLo -> false, writeEnHi -> false, clk -> true)
+            .onStart { _ => regs = Vector.fill(1 << a)(Vector.fill(16)(Option.empty[Boolean])) }
+            .onPosEdge(clk) { sim =>
+              if (sim.isHigh(writeEn)) {
+                val i = addrOf(writeAddr.ports, sim)
+                val data = sim.get(writeData.ports)
+                val lo = if (!loGiven || sim.isHigh(writeEnLo)) data.take(8) else regs(i).take(8)
+                val hi = if (!hiGiven || sim.isHigh(writeEnHi)) data.drop(8) else regs(i).drop(8)
+                regs = regs.updated(i, lo ++ hi)
+              }
+            }
+            .check { sim =>
+              foreach(readAddrs.zip(outs)) { case (addr, out) =>
+                sim.get(out) must beEqualTo(regs(addrOf(addr.ports, sim)))
+              }
+            }
+            .run()
         }
 
-        var regs = Vector.fill(1 << a)(Vector.fill(16)(Option.empty[Boolean]))
-        val inputs = readAddrs.flatMap(_.ports) ++ writeAddr.ports ++ writeData.ports
-
-        SequentialScenario(comp)
-          .withPorts(inputs -> false, writeEn -> false, writeEnLo -> false, writeEnHi -> false, clk -> true)
-          .onStart { _ => regs = Vector.fill(1 << a)(Vector.fill(16)(Option.empty[Boolean])) }
-          .onPosEdge(clk) { sim =>
-            if (sim.isHigh(writeEn)) {
-              val i = addrOf(writeAddr.ports, sim)
-              val data = sim.get(writeData.ports)
-              val lo = if (sim.isHigh(writeEnLo)) data.take(8) else regs(i).take(8)
-              val hi = if (sim.isHigh(writeEnHi)) data.drop(8) else regs(i).drop(8)
-              regs = regs.updated(i, lo ++ hi)
-            }
-          }
-          .check { sim =>
-            foreach(readAddrs.zip(outs)) { case (addr, out) =>
-              sim.get(out) must beEqualTo(regs(addrOf(addr.ports, sim)))
-            }
-          }
-          .run()
-      }
+      scenario(true, true) && scenario(true, false) && scenario(false, true)
     }
 
     "reject byte enables on a non-16-bit writeData" in {
