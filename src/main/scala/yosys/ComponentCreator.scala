@@ -234,7 +234,7 @@ object ComponentCreator {
   /** The `init` attribute of every net bit that has one: bit id to init value.
     *
     * The attribute is a binary string, most significant bit first, over the net's bits (least significant first);
-    * `x`/`z` digits carry no init value.
+    * `x`/`z` digits and constant bits carry no init value.
     */
   private def initValues(module: Design.Module): Map[Int, Boolean] = {
     val entries = module.netnames.values.toSeq.flatMap { net =>
@@ -248,6 +248,7 @@ object ComponentCreator {
             case (b: Int, '0') => Some(b -> false)
             case (b: Int, '1') => Some(b -> true)
             case (_, 'x' | 'X' | 'z' | 'Z') => None
+            case ("0" | "1", '0' | '1') => None
             case _ =>
               throw new IllegalArgumentException(s"Unsupported init attribute '$init'")
           }

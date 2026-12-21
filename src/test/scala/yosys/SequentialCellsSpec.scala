@@ -242,6 +242,73 @@ class SequentialCellsSpec extends BaseSpec {
       )
     }
 
+    "apply a two-bit init value most significant digit first" in {
+      // Two flip-flops whose Q bits (3 and 4, least significant first) share a
+      // netname with init "10": bit 1 powers up High, bit 0 Low.
+      def cell(d: Int, q: Int): Design.Cell = Design.Cell(
+        0,
+        "$_DFF_P_",
+        Map.empty,
+        Map.empty,
+        Map("D" -> DesignDirection.Input, "C" -> DesignDirection.Input, "Q" -> DesignDirection.Output),
+        Map("D" -> Vector(d), "C" -> Vector(0), "Q" -> Vector(q))
+      )
+      val module = Design.Module(
+        Map.empty,
+        Map(
+          "C" -> Design.Port(DesignDirection.Input, Vector(0)),
+          "D0" -> Design.Port(DesignDirection.Input, Vector(1)),
+          "D1" -> Design.Port(DesignDirection.Input, Vector(2)),
+          "Q" -> Design.Port(DesignDirection.Output, Vector(3, 4))
+        ),
+        Map("ff0" -> cell(1, 3), "ff1" -> cell(2, 4)),
+        Map("q" -> Design.Net(0, Vector(3, 4), Map("init" -> "10")))
+      )
+      val resetPin = new Port()
+      val ((ins, q), comp) = buildComponent {
+        val ports: Map[String, Port] = Map("C" -> new Port(), "D0" -> new Port(), "D1" -> new Port())
+        val out = ComponentCreator(Design("test", Map("dut" -> module)))
+          .create("dut", ports, Some(resetPin))("Q")
+          .asInstanceOf[Ports]
+        (ports, out)
+      }
+      val c = ins("C")
+      runPlan(
+        comp,
+        10 -> { _.set(c, false).set(ins("D0"), true).set(ins("D1"), false).set(resetPin, true) },
+        50 -> { _.get(q(0)) must beNone },
+        100 -> { _.set(resetPin, false) },
+        200 -> { _.set(c, true) },
+        250 -> { _.get(q(1)) must beSome(true) },
+        260 -> { _.get(q(0)) must beSome(false) }
+      )
+    }
+
+    "skip a constant bit in a net carrying an init value" in {
+      // Q is bit 2; the net's high bit optimised to a constant, leaving the
+      // init attribute behind on a net with a constant bit.
+      val base = designFor("$_DFF_P_", List("D", "C"))
+      val module = base
+        .modules("dut")
+        .copy(netnames = Map("Q" -> Design.Net(0, Vector(2, "0"), Map("init" -> "01"))))
+      val resetPin = new Port()
+      val ((ins, q), comp) = buildComponent {
+        val ports: Map[String, Port] = Map("D" -> new Port(), "C" -> new Port())
+        val out = ComponentCreator(Design("test", Map("dut" -> module)))
+          .create("dut", ports, Some(resetPin))("Q")
+          .asInstanceOf[Port]
+        (ports, out)
+      }
+      val c = ins("C")
+      runPlan(
+        comp,
+        10 -> { _.set(c, false).set(ins("D"), false).set(resetPin, true) },
+        100 -> { _.set(resetPin, false) },
+        200 -> { _.set(c, true) },
+        250 -> { _.get(q) must beSome(true) }
+      )
+    }
+
     "be applied to a latch while the reset pin is asserted" in {
       val resetPin = new Port()
       val (ins, q, comp) = buildCell("$_DLATCH_P_", List("E", "D"), init = Some("1"), resetPin = Some(resetPin))

@@ -57,8 +57,9 @@ private def constBits[N <: Int](width: N, value: Long): Bus[N] =
   * They exist for imported designs whose flip-flops have asynchronous set/reset pins; synchronous designs should use
   * `syncReset` instead (see [[clockDomain]]).
   *
-  * Timing contract: `d`, `en` and `syncReset` must be stable around the rising clock edge; do not toggle `asyncClear`
-  * and `asyncPreset` at the same instant.
+  * Timing contract: `d`, `en` and `syncReset` must be stable around the rising clock edge; `asyncClear` and
+  * `asyncPreset` must not rise together out of the both-Low hold, but toggling them in opposite directions at the same
+  * instant — one asserting as the other releases — is safe.
   */
 def reg[N <: Int](
     d: Bus[N],
