@@ -17,6 +17,19 @@ object BuilderAPIMacros {
   def newBus[N <: Int: Type](n: Expr[Int])(using Quotes): Expr[Bus[N]] =
     BuilderAPIMacros().newBus[N](n)
 
+  /** [[BuilderAPI.newBus]]: choose the width type from the argument, then hand off to the plain `inline`
+    * [[BuilderAPI.newBusOf]], which expands after typing so port naming is unchanged.
+    */
+  def newBusTyped(n: Expr[Int])(using Quotes): Expr[Bus[?]] = {
+    import quotes.reflect.*
+
+    val width = n.asTerm.tpe match {
+      case ref: TermRef if ref.termSymbol.isDefDef => ref.widenTermRefByName
+      case tpe => tpe
+    }
+    width.asType match { case '[w] => '{ newBusOf[w & Int]($n) } }
+  }
+
   def newPort()(using Quotes): Expr[Port] =
     BuilderAPIMacros().newPort()
 

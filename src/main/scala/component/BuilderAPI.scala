@@ -19,7 +19,13 @@ object BuilderAPI {
   // port operations
 
   inline def newPort(): Port = ${ BuilderAPIMacros.newPort() }
-  inline def newBus(n: Int): Bus[n.type] = ${ BuilderAPIMacros.newBus[n.type]('n) }
+
+  /** A fresh bus of `n` ports, named after the `val` it is bound to. The width type comes from the argument: a literal
+    * or stable width keeps its singleton type (`Bus[8]`, `Bus[n.type]`), and a method result such as `d.length` gets
+    * its declared type (`Bus[N]` for a `Bus[N]`).
+    */
+  transparent inline def newBus(inline n: Int): Bus[?] = ${ BuilderAPIMacros.newBusTyped('n) }
+  inline def newBusOf[N <: Int](n: Int): Bus[N] = ${ BuilderAPIMacros.newBus[N]('n) }
 
   extension (self: Port) {
     inline def ~>(port: Port)(using env: BuilderEnv) =
