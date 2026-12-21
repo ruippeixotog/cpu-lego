@@ -57,7 +57,7 @@ private def constBits[N <: Int](width: N, value: Long): Bus[N] =
 def reg[N <: Int](d: Bus[N], en: Port = High, syncReset: Port = Low, resetValue: Long = 0)(using
     dom: ClockDomain
 ): Spec[Bus[N]] = newSpec {
-  val qs: Bus[N] = newBus(d.length)
+  val qs = newBus(d.length)
   val next = select(syncReset, constBits(d.length, resetValue), select(en, d, qs))
   val out = next.map(bit => dLatchWithPhases(bit, dom.clkM, dom.clkS)._1)
   out ~> qs

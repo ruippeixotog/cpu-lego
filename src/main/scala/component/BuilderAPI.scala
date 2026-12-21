@@ -4,7 +4,7 @@ import scala.annotation.StaticAnnotation
 
 import core.*
 
-object BuilderAPI extends BuilderAPILowPriority {
+object BuilderAPI {
 
   trait BuilderEnv {
     def componentName: Option[String]
@@ -19,7 +19,13 @@ object BuilderAPI extends BuilderAPILowPriority {
   // port operations
 
   inline def newPort(): Port = ${ BuilderAPIMacros.newPort() }
-  inline def newBus(n: Int): Bus[n.type] = ${ BuilderAPIMacros.newBus[n.type]('n) }
+
+  /** A fresh bus of `n` ports, named after the `val` it is bound to. The width type comes from the argument: a literal
+    * or stable width keeps its singleton type (`Bus[8]`, `Bus[n.type]`), and a method result such as `d.length` gets
+    * its declared type (`Bus[N]` for a `Bus[N]`).
+    */
+  transparent inline def newBus(inline n: Int): Bus[?] = ${ BuilderAPIMacros.newBusTyped('n) }
+  inline def newBusOf[N <: Int](n: Int): Bus[N] = ${ BuilderAPIMacros.newBus[N]('n) }
 
   extension (self: Port) {
     inline def ~>(port: Port)(using env: BuilderEnv) =
@@ -71,13 +77,4 @@ object BuilderAPI extends BuilderAPILowPriority {
 
   final class hidden extends StaticAnnotation
   final class inout extends StaticAnnotation
-}
-
-trait BuilderAPILowPriority {
-
-  /** [[BuilderAPI.newBus]] for a width already carrying its type, as in `newBus(d.length)` for a `Bus[N]`. It lives in
-    * this low-priority trait so the singleton-width overload wins where it applies; the `DummyImplicit` distinguishes
-    * the overloads after erasure.
-    */
-  inline def newBus[N <: Int](n: N)(using DummyImplicit): Bus[N] = ${ BuilderAPIMacros.newBus[N]('n) }
 }
