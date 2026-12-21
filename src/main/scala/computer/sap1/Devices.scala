@@ -13,8 +13,8 @@ import util.Implicits.*
   *
   * The device owns the `ramIn` lines while attached and holds `prog` and `write` low between loads. [[load]] queues a
   * program from the host; raising [[start]] begins loading it, and the returned future completes once the whole program
-  * is stored and `prog` has been released for one phase. Lower `start` before queueing the next load. The future fails
-  * if the device is detached before the load completes.
+  * is stored and `prog` has been released for one phase. [[load]] throws while [[start]] is high, so lower it before
+  * queueing the next load. The future fails if the device is detached before the load completes.
   *
   * @param phaseDelay
   *   simulated time per protocol phase; must cover the circuit's settling bound, as [[SAP1.phaseBound]] does
@@ -42,11 +42,18 @@ final class ProgrammerDevice(ramIn: Input, phaseDelay: SimDuration) extends Devi
   private var current: Option[Promise[Unit]] = None
   private var stage: Stage = Stage.Settling
 
+  // The level of `start` as last seen by the callbacks, so load can reject queueing while `start` is already high:
+  // the rising edge that would begin the load has already happened, and the future would never complete.
+  private var startLevel = false
+
   /** Queue `prog` for loading on the next rising edge of [[start]]. The future completes when the program is stored and
-    * `prog` released. Throws if a load is already queued or in progress, or the program does not fit in RAM.
+    * `prog` released. Throws if a load is already queued or in progress, if [[start]] is already high, or if the
+    * program does not fit in RAM.
     */
   def load(prog: List[MemEntry]): Future[Unit] = synchronized {
     require(prog.length <= (1 << ramIn.addr.length), "program does not fit in RAM")
+    if (startLevel)
+      throw new IllegalStateException("start is already high: lower it before queueing a load")
     if (queued.isDefined || current.isDefined)
       throw new IllegalStateException("a load is already queued or in progress")
     val promise = Promise[Unit]()
@@ -56,10 +63,15 @@ final class ProgrammerDevice(ramIn: Input, phaseDelay: SimDuration) extends Devi
 
   def onAttach(ctx: DeviceContext): Unit = synchronized {
     ctx.onChange(timer)(synchronized(advance(ctx)))
-    ctx.onRise(start)(synchronized(beginQueued(ctx)))
+    ctx.onRise(start)(synchronized {
+      startLevel = true
+      beginQueued(ctx)
+    })
+    ctx.onFall(start)(synchronized { startLevel = false })
     ctx.drive(ramIn.prog, Some(false))
     ctx.drive(ramIn.write, Some(false))
-    if (ctx.read(start) == Some(true)) beginQueued(ctx)
+    startLevel = ctx.read(start) == Some(true)
+    if (startLevel) beginQueued(ctx)
   }
 
   override def onDetach(): Unit = synchronized {
@@ -171,10 +183,10 @@ final class ClockDriverDevice(clkSig: Port, hlt: Port, halfPeriod: SimDuration) 
     attached = true
     ctx.onRise(run)(start(ctx))
     ctx.onFall(run)(stop(ctx))
-    ctx.onRise(hlt)(halt(ctx, ctx.read(clkSig)))
+    ctx.onRise(hlt)(halt(ctx))
     ctx.onRise(clkSig)(edge(ctx, rose = true))
     ctx.onFall(clkSig)(edge(ctx, rose = false))
-    if (ctx.read(hlt) == Some(true)) halt(ctx, Some(false))
+    if (ctx.read(hlt) == Some(true)) halt(ctx)
     else if (ctx.read(run) == Some(true)) start(ctx)
     else ctx.drive(clkSig, Some(false))
   }
@@ -199,20 +211,21 @@ final class ClockDriverDevice(clkSig: Port, hlt: Port, halfPeriod: SimDuration) 
       ctx.drive(clkSig, Some(false))
     }
 
+  // The hlt callback is registered before the clkSig edge callbacks, so a halt is always recorded before any
+  // same-tick edge runs: edge only ever toggles a running clock.
   private def edge(ctx: DeviceContext, rose: Boolean): Unit =
     if (state == State.Running && level == rose) {
-      if (ctx.read(hlt) == Some(true)) halt(ctx, ctx.read(clkSig))
-      else {
-        level = !rose
-        ctx.drive(clkSig, Some(level), halfPeriod)
-      }
+      level = !rose
+      ctx.drive(clkSig, Some(level), halfPeriod)
     }
 
-  private def halt(ctx: DeviceContext, hold: Option[Boolean]): Unit =
+  private def halt(ctx: DeviceContext): Unit =
     if (state != State.Halted) {
       state = State.Halted
-      // Hold the current level: the drive cancels any pending toggle.
-      ctx.drive(clkSig, hold)
+      // Hold the current level: the drive cancels any pending toggle. Before the first drive has landed the read is
+      // None, and driving None would cancel that pending drive and leave clkSig floating; hold the level last
+      // scheduled instead.
+      ctx.drive(clkSig, ctx.read(clkSig).orElse(Some(level)))
       donePromise.trySuccess(())
       ()
     }

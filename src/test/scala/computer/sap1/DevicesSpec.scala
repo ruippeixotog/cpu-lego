@@ -94,6 +94,20 @@ class DevicesSpec extends BaseSpec {
       device.load(List(Data(0x22))) must throwAn[IllegalStateException]
     }
 
+    "reject a load queued while start is already high" in {
+      val ramIn = bareRamIn
+      val device = new ProgrammerDevice(ramIn, phaseDelay = 10.ns)
+      // The rising edge happens with nothing queued; queueing now would wait for an edge that already passed.
+      var sim = bareEngine.attach(device).set(device.start, true).runTo(SimTime.Zero + 2.ns)
+      device.load(List(Data(0x11))) must throwAn[IllegalStateException]
+
+      sim = sim.set(device.start, false).runTo(SimTime.Zero + 4.ns)
+      val done = device.load(List(Data(0x11)))
+      sim = sim.set(device.start, true).runTo(SimTime.Zero + 50.ns)
+      done.isCompleted must beTrue
+      sim.get(ramIn.data).sequence.map(_.toInt) must beEqualTo(Some(0x11))
+    }
+
     "fail the load when detached mid-load" in {
       val ramIn = bareRamIn
       val device = new ProgrammerDevice(ramIn, phaseDelay = 10.ns)
@@ -145,6 +159,37 @@ class DevicesSpec extends BaseSpec {
       val sim = bareEngine.set(hlt, true).set(clock.run, true).run().attach(clock).runTo(SimTime.Zero + 50.ns)
       clock.done.isCompleted must beTrue
       sim.get(clk) must beEqualTo(Some(false))
+    }
+
+    "hold each phase for exactly halfPeriod ticks" in {
+      val clk, hlt = new Port
+      val clock = new ClockDriverDevice(clk, hlt, halfPeriod = 10.ns)
+      var sim = bareEngine.set(clock.run, true).run().attach(clock)
+
+      // The first low phase lasts the full half period, not one tick under it, and so does the high phase after it.
+      sim = sim.runTo(SimTime.Zero + 11.ns)
+      sim.get(clk) must beEqualTo(Some(false))
+      sim = sim.runTo(SimTime.Zero + 12.ns)
+      sim.get(clk) must beEqualTo(Some(true))
+      sim = sim.runTo(SimTime.Zero + 21.ns)
+      sim.get(clk) must beEqualTo(Some(true))
+      sim = sim.runTo(SimTime.Zero + 22.ns)
+      sim.get(clk) must beEqualTo(Some(false))
+    }
+
+    "stop at a level when hlt rises before the attach drive lands" in {
+      val clk, hlt = new Port
+      val clock = new ClockDriverDevice(clk, hlt, halfPeriod = 10.ns)
+      val sim = bareEngine.attach(clock).set(hlt, true).runTo(SimTime.Zero + 50.ns)
+      clock.done.isCompleted must beTrue
+      sim.get(clk) must beEqualTo(Some(false))
+    }
+
+    "fail done when detached before hlt" in {
+      val clk, hlt = new Port
+      val clock = new ClockDriverDevice(clk, hlt, halfPeriod = 10.ns)
+      bareEngine.set(clock.run, true).run().attach(clock).runTo(SimTime.Zero + 15.ns).detach(clock).runTo(SimTime.Zero + 20.ns)
+      Await.result(clock.done, Duration(10, "s")) must throwAn[IllegalStateException]
     }
   }
 }

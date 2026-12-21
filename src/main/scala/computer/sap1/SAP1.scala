@@ -70,15 +70,7 @@ case class SAP1(prog: List[MemEntry], debug: Boolean = false) {
     val sim = RefSim(circuit, conf, pacing = pacing)
     sim.start()
     sim.set(clkSig, false)
-    sim.set(clr, false)
-    Sync
-      .awaitCondition(sim, clkOut +: ringOut)(
-        sim.get(clkOut) == Some(false) && sim.get(ringOut) == Vector.fill(6)(Some(false)).updated(0, Some(true))
-      )
-      .flatMap { _ =>
-        sim.set(clr, true)
-        Sync.after(phaseBoundWall).map(_ => sim)
-      }
+    reset(sim, phaseBoundWall)
   }
 
   /** A live simulation for device mode: like [[setup]], but paced at the device rate and with a [[ClockDriverDevice]]
@@ -94,6 +86,17 @@ case class SAP1(prog: List[MemEntry], debug: Boolean = false) {
     sim.attach(clock)
     sim.attach(programmer)
     sim.start()
+    // One phase bound at the device pace, so the release has propagated in simulated time before anything is driven,
+    // exactly as in setup.
+    reset(sim, devicePacing.wallTime(phaseBound))
+      .map(sim => (sim, clock, programmer))
+  }
+
+  /** The reset sequence shared by [[setup]] and [[setupDevices]]: assert the asynchronous clear, await the reset state
+    * on the wires — the derived clock low and the ring counter in its initial state — then release clear and hold
+    * `hold` so the release propagates everywhere before anything is driven.
+    */
+  private def reset(sim: Sim, hold: FiniteDuration)(using ExecutionContext): Future[Sim] = {
     sim.set(clr, false)
     Sync
       .awaitCondition(sim, clkOut +: ringOut)(
@@ -101,11 +104,7 @@ case class SAP1(prog: List[MemEntry], debug: Boolean = false) {
       )
       .flatMap { _ =>
         sim.set(clr, true)
-        // One phase bound at the device pace, so the release has propagated in simulated time before anything is
-        // driven, exactly as in setup.
-        Sync
-          .after(devicePacing.wallTime(phaseBound))
-          .map(_ => (sim, clock, programmer))
+        Sync.after(hold).map(_ => sim)
       }
   }
 
