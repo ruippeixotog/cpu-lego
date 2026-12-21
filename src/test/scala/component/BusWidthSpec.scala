@@ -44,6 +44,10 @@ class BusWidthSpec extends BaseSpec {
     "reject unrelated runtime widths and accept the same one" in {
       typeChecks("def f(n: Int, m: Int) = buildComponent(andB(newBus(n), newBus(m)))") must beFalse
       typeChecks("def f(n: Int) = buildComponent(andB(newBus(n), newBus(n)))") must beTrue
+      typeChecks(
+        "def f[N <: Int](d: Bus[N]) = buildComponent { val qs: Bus[N] = newBus(d.length); andB(qs, d) }"
+      ) must beTrue
+      typeChecks("def f[N <: Int](d: Bus[N]): Bus[N] = Bus.tabulate(d.length)(i => d(i))") must beTrue
     }
 
     "keep widths through combinators" in {

@@ -35,8 +35,7 @@ def clockDomain(clk: Port, resetN: Option[Port] = None): Spec[ClockDomain] = new
 
 /** `sel ? ifHigh : ifLow` per bit. */
 private def select[N <: Int](sel: Port, ifHigh: Bus[N], ifLow: Bus[N]): Spec[Bus[N]] = newSpec {
-  val selN = not(sel)
-  ifHigh.zipMap(ifLow) { (a, b) => or(and(sel, a), and(selN, b)) }
+  orB(andB(ifHigh, sel), andB(ifLow, not(sel)))
 }
 
 /** The bits of `value` as constant ports, `width` of them (`bits(0)` is the LSB).
@@ -44,7 +43,7 @@ private def select[N <: Int](sel: Port, ifHigh: Bus[N], ifLow: Bus[N]): Spec[Bus
   * Bits at or above 64 are `Low`: a `Long` has no bits there, so widths past 63 still build.
   */
 private def constBits[N <: Int](width: N, value: Long): Bus[N] =
-  Bus.sized[N](width)(Vector.tabulate(width)(i => if (i < 64 && ((value >>> i) & 1L) != 0) High else Low))
+  Bus.tabulate(width)(i => if (i < 64 && ((value >>> i) & 1L) != 0) High else Low)
 
 /** A synchronous register: captures `d` on the rising edge of the domain clock.
   *
@@ -58,7 +57,7 @@ private def constBits[N <: Int](width: N, value: Long): Bus[N] =
 def reg[N <: Int](d: Bus[N], en: Port = High, syncReset: Port = Low, resetValue: Long = 0)(using
     dom: ClockDomain
 ): Spec[Bus[N]] = newSpec {
-  val qs = d.map(_ => newPort())
+  val qs: Bus[N] = newBus(d.length)
   val next = select(syncReset, constBits(d.length, resetValue), select(en, d, qs))
   val out = next.map(bit => dLatchWithPhases(bit, dom.clkM, dom.clkS)._1)
   out ~> qs

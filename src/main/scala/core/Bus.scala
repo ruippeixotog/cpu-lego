@@ -148,6 +148,12 @@ object Bus {
   def tabulate(width: Int)(f: Index[width.type] => Port): Bus[width.type] =
     new Bus(Vector.tabulate(width)(i => f(Index.unsafe(i))))
 
+  /** [[tabulate]] for a width already carrying its type, as in `Bus.tabulate(d.length)(...)` for a `Bus[N]`. The
+    * `DummyImplicit` distinguishes the overloads after erasure.
+    */
+  def tabulate[N <: Int](width: N)(f: Index[N] => Port)(using DummyImplicit): Bus[N] =
+    new Bus(Vector.tabulate(width)(i => f(Index.unsafe(i))))
+
   /** Runtime-checked entry point from raw ports, for widths that only exist at the boundary of the DSL. */
   def of(width: Int)(ports: Ports): Bus[width.type] = sized[width.type](width)(ports)
 

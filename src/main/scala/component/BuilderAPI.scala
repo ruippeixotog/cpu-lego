@@ -4,7 +4,7 @@ import scala.annotation.StaticAnnotation
 
 import core.*
 
-object BuilderAPI {
+object BuilderAPI extends BuilderAPILowPriority {
 
   trait BuilderEnv {
     def componentName: Option[String]
@@ -71,4 +71,13 @@ object BuilderAPI {
 
   final class hidden extends StaticAnnotation
   final class inout extends StaticAnnotation
+}
+
+trait BuilderAPILowPriority {
+
+  /** [[BuilderAPI.newBus]] for a width already carrying its type, as in `newBus(d.length)` for a `Bus[N]`. It lives in
+    * this low-priority trait so the singleton-width overload wins where it applies; the `DummyImplicit` distinguishes
+    * the overloads after erasure.
+    */
+  inline def newBus[N <: Int](n: N)(using DummyImplicit): Bus[N] = ${ BuilderAPIMacros.newBus[N]('n) }
 }
