@@ -22,9 +22,9 @@ final case class PortUpdate(port: Port, value: Option[Boolean])
   * a future backend that compiles the gate graph to native code, an FPGA driver, and so on. All interaction with a
   * running simulation goes through this interface; what an implementation does with the gates internally is opaque.
   *
-  * The contract is deliberately small, modeling what a real peripheral can do: drive wires, read wires, and react to
-  * wire changes. There is no tick and no stepping — a peripheral cannot ask a real CPU for its current cycle, and
-  * neither can it ask a Sim.
+  * The contract is deliberately small, modeling what a real peripheral can do: drive wires, read wires, react to wire
+  * changes, and attach devices that live in simulated time. There is no tick and no stepping — a peripheral cannot ask
+  * a real CPU for its current cycle, and neither can it ask a Sim.
   *
   * All methods are safe to call from any thread. Implementations must document their execution model: when the
   * simulation advances, whether it can stop on its own, and what `start`/`stop` mean.
@@ -77,6 +77,26 @@ trait Sim {
     * the returned subscription from any thread.
     */
   def subscribe(port: Port): PollSubscription
+
+  /** Attach a [[Device]]: a peripheral that lives in simulated time, like a chip on the board. Devices can be attached
+    * and detached at any time, including while running — hot-plug, as with real hardware.
+    *
+    * Attach and detach are queued like drives, time-stamped with their wall-clock offer time. While running, each takes
+    * effect at the simulated instant matching its offer time, never in the past; while stopped, at the current instant
+    * when the simulation next runs — before the first [[start]], that is power-on. `onAttach` runs on the simulation
+    * thread at that instant and reads the current pin levels: no synthetic edges fire for pins that are already high,
+    * and initial drives use a delay of at least 1. Detaching through the returned handle cancels the device's pending
+    * delayed drives, releases every pin it drives, removes its sensitivities, and then runs `onDetach`, all at the
+    * detach instant. Detach is idempotent, and calling it after the simulation stopped is fine.
+    *
+    * The landing instant of a live attach or detach is not deterministic: it depends on wall-clock timing, so parity
+    * between engines does not cover which tick a hot-plug lands on. Device callbacks run on the simulation thread and
+    * must not call [[start]] or [[stop]].
+    *
+    * @return
+    *   a handle whose `detach` removes the device
+    */
+  def attach(device: Device): DeviceHandle
 }
 
 /** A pollable subscription to a port's value changes, as returned by [[Sim.subscribe]].

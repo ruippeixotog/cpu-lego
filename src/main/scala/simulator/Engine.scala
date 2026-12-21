@@ -54,9 +54,6 @@ trait Engine {
     */
   def watch(port: Port)(callback: Option[Boolean] => Unit): Unit
 
-  /** Attach a [[Device]]. The device's `onAttach` runs at the current simulated instant, after the simulation settles
-    * to the current tick, and its callbacks then run after every tick in which a watched pin changes. Returns a handle;
-    * detaching through it removes the device.
-    */
+  /** Attach a [[Device]] at the current simulated instant. */
   def attach(device: Device): DeviceHandle
 }

@@ -32,13 +32,10 @@ object Fault {
   /** A net did not settle within a convergence bound — for example, a compiled engine failing to settle a net. */
   final case class NonConvergence(nets: List[String]) extends Fault
 
-  /** A device callback threw.
-    *
-    * TODO(#16, #17): wire this up once devices exist. Peripheral watch callbacks keep the established print-and-ignore
-    * convention until then.
+  /** A device callback threw. The device stays attached.
     *
     * @param device
-    *   the name of the device whose callback failed
+    *   the device whose callback failed, by its `toString`
     * @param throwable
     *   what the callback threw
     */

@@ -22,8 +22,8 @@ import core.*
   * Threading model:
   *
   *   - The engine is confined to the simulation thread. The `newEngine` factory is invoked once, on the constructing
-  *     thread; every later `Engine` call — drives, `runTo`, `watch` — happens on the simulation thread. Engine
-  *     implementations need no internal synchronization.
+  *     thread; every later `Engine` call — drives, `runTo`, `watch`, device attach and detach — happens on the
+  *     simulation thread. Engine implementations need no internal synchronization.
   *   - The published state is an `AtomicReference[EngineState]`. After each pacing quantum (and after applying a polled
   *     inbox entry) the simulation thread publishes an immutable snapshot; that volatile write is the happens-before
   *     edge that makes the snapshot safely visible to reader threads. A reader always sees a complete, consistent
@@ -39,6 +39,7 @@ import core.*
   *     A drive is never applied in the past: a stale offer time falls back to the current tick.
   *   - [[subscribe]]/[[watch]] observe effective-value changes; each change is delivered exactly once, in simulation
   *     order.
+  *   - [[attach]] hot-plugs a [[Device]] (see [[Sim.attach]]).
   *   - [[start]] runs the simulation paced at `ticksPerSecond` simulation ticks per second of wall-clock time; [[stop]]
   *     halts it. With the default [[FaultPolicy.Halt]] the loop also stops on the first engine fault, completing
   *     [[failure]]; with [[FaultPolicy.Continue]] it runs until `stop` is called.
@@ -79,9 +80,9 @@ class LiveSim(
 
   private type Action = Engine => Unit
 
-  /** An inbox entry: the action plus the wall-clock instant it was offered. Drives carry their offer time so they can
-    * be applied at the corresponding sim tick; entries with no drive-timing meaning (the stop wake-up, observer
-    * installs) carry `None` and apply at the current tick.
+  /** An inbox entry: the action plus the wall-clock instant it was offered. Drives and device attach/detach carry their
+    * offer time so they can be applied at the corresponding sim tick; entries with no timing meaning (the stop wake-up,
+    * observer installs) carry `None` and apply at the current tick.
     */
   private case class InboxEntry(action: Action, offerNanos: Option[Long])
 
@@ -97,6 +98,11 @@ class LiveSim(
   @volatile private var achievedTicksPerSecondValue = 0.0
   @volatile private var lagMsValue = 0.0
   private val rebaseCountValue = new AtomicLong(0)
+
+  /** The thread running the paced loop, recorded when the loop starts. Device callbacks run on it, so it identifies
+    * calls that must not come from a device callback.
+    */
+  @volatile private var simThread: Thread = null
 
   // How long the paced loop sleeps between quanta when it is ahead of the
   // wall clock. Short enough to pick up drives promptly.
@@ -127,9 +133,11 @@ class LiveSim(
 
   // --- lifecycle ---
 
-  /** Start the paced simulation loop. Throws IllegalStateException if already running.
+  /** Start the paced simulation loop. Throws IllegalStateException if already running, or if called from a device
+    * callback.
     */
-  def start(): Unit =
+  def start(): Unit = {
+    checkNotFromDeviceCallback("start")
     if (running.compareAndSet(false, true)) {
       val gen = generation.incrementAndGet()
       Future {
@@ -137,12 +145,23 @@ class LiveSim(
         finally if (generation.get() == gen) running.set(false)
       }(simEc).failed.foreach(_.printStackTrace())(ExecutionContext.parasitic)
     } else throw new IllegalStateException("LiveSim is already running")
+  }
 
-  /** Ask the paced loop to stop. Safe to call when not running. */
+  /** Ask the paced loop to stop. Safe to call when not running. Throws IllegalStateException if called from a device
+    * callback.
+    */
   def stop(): Unit = {
+    checkNotFromDeviceCallback("stop")
     running.set(false)
     inbox.offer(InboxEntry(_ => (), None)) // wake the loop if it is sleeping in poll
   }
+
+  /** Device callbacks run on the simulation thread, the only thread user code runs on there, so a `start`/`stop` from
+    * that thread is a device callback controlling the loop it runs in.
+    */
+  private def checkNotFromDeviceCallback(op: String): Unit =
+    if (Thread.currentThread() eq simThread)
+      throw new IllegalStateException(s"LiveSim.$op must not be called from a device callback")
 
   def isRunning: Boolean = running.get()
 
@@ -192,6 +211,33 @@ class LiveSim(
     subscribers.getOrElseUpdate(port, new CopyOnWriteArrayList[Subscriber]()).add(sub)
     ensureObserved(port)
     new PollSubscription(port, queue, () => unsubscribe(port, sub))
+  }
+
+  // --- devices ---
+
+  /** Attach a [[Device]]; see [[Sim.attach]]. */
+  def attach(device: Device): DeviceHandle = {
+    val handle = new LiveDeviceHandle
+    inbox.offer(InboxEntry(e => handle.attachTo(e, device), Some(nanoTime())))
+    handle
+  }
+
+  /** A [[DeviceHandle]] holding the engine handle its queued attach created. */
+  private final class LiveDeviceHandle extends DeviceHandle {
+    private val detached = new AtomicBoolean(false)
+
+    /** The engine's handle, set on the simulation thread when the attach entry applies. The detach entry is queued
+      * after the attach entry, so it is set by the time detach applies, on the same thread.
+      */
+    private var engineHandle: DeviceHandle = null
+
+    /** Apply the attach on the simulation thread, keeping the engine's handle for the detach entry. */
+    def attachTo(engine: Engine, device: Device): Unit =
+      engineHandle = engine.attach(device)
+
+    def detach(): Unit =
+      if (detached.compareAndSet(false, true))
+        inbox.offer(InboxEntry(_ => engineHandle.detach(), Some(nanoTime())))
   }
 
   /** Subscribe to structured faults reported by the simulation engine. Callbacks run sequentially on the notifier
@@ -276,6 +322,7 @@ class LiveSim(
   }
 
   private def realtimeLoop(gen: Long): Unit = {
+    simThread = Thread.currentThread()
     val anchor = new PacingAnchor(engine.tick, nanoTime())
     var prevNanos = anchor.nanos
     var prevTick = anchor.tick
