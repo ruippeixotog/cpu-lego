@@ -35,13 +35,23 @@ class RefSimSpec extends BaseSpec {
     def set(bus: Ports, values: Seq[Boolean]): Unit =
       bus.zip(values).foreach { case (p, v) => set(p, Some(v)) }
 
+    def releaseBits(bus: Ports): Unit = {
+      PackedBus.requireWidth(bus)
+      bus.foreach(p => set(p, None))
+    }
+
     def get(port: Port): Option[Boolean] = values.getOrElse(port, None)
     def get(bus: Ports): Vector[Option[Boolean]] = bus.map(get).toVector
+
+    def readBits(bus: Ports): Long = PackedBus.readBits(bus, get)
+    def floatingMask(bus: Ports): Long = PackedBus.floatingMask(bus, get)
 
     def watch(port: Port)(callback: PortUpdate => Unit): AutoCloseable = {
       callbacks.update(port, callback :: callbacks.getOrElse(port, Nil))
       () => callbacks.update(port, callbacks.getOrElse(port, Nil).filterNot(_ == callback))
     }
+
+    def watch(bus: Ports)(callback: BusUpdate => Unit): AutoCloseable = ???
 
     def subscribe(port: Port): PollSubscription = {
       val queue = new LinkedBlockingQueue[PortUpdate]()

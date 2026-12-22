@@ -18,6 +18,14 @@ object GateProcessor {
     case PortGroupCheck(group: PortGroup)
   }
 
+  // Shared instances, so `get` allocates nothing for a port driven by devices.
+  private val SomeTrue: Option[Boolean] = Some(true)
+  private val SomeFalse: Option[Boolean] = Some(false)
+
+  /** A bus-level watch registration: notify once per instant in which the bus's packed value or floating mask changes.
+    */
+  private[simulator] final case class BusWatcher(bus: Ports, callback: BusUpdate => Unit)
+
   /** Build a GateProcessor for the circuit: install gate behavior and tie the High/Low constant ports. High/Low wiring
     * is an implementation detail of this engine, not a general simulator concern.
     *
@@ -85,9 +93,9 @@ final case class GateProcessor(
     conf: Config = Config.default,
     private val t: SimTime = SimTime.Zero,
     private val events: TreeMap[SimTime, Vector[GateProcessor.Event]] = TreeMap(),
-    private val portValues: Map[Port, Option[Boolean]] = Map().withDefaultValue(None),
-    private val portObservers: Map[Port, List[GateProcessor => GateProcessor]] = Map().withDefaultValue(Nil),
-    private val groupValues: Map[PortGroup, Option[Boolean]] = Map().withDefaultValue(None),
+    private val portValues: Map[Port, Option[Boolean]] = Map.empty,
+    private val portObservers: Map[Port, List[GateProcessor => GateProcessor]] = Map.empty,
+    private val groupValues: Map[Port, Option[Boolean]] = Map.empty,
     private val portNames: Map[Port, String] = Map.empty,
     /** Faults recorded while processing events, in recording order: contention, non-convergence, device failures.
       * Recorded instead of printed or thrown, so callers observe them explicitly.
@@ -95,11 +103,15 @@ final case class GateProcessor(
     val faults: Vector[Fault] = Vector.empty,
     /** Attached devices' contexts, in attach order. */
     val devices: Vector[DeviceContextImpl] = Vector.empty,
-    /** Pins currently driven by devices, indexed by port: each driving device's context and its value. Keyed by
-      * context, whose equality is identity, so equal devices remain distinct drivers. Ports no device drives are
-      * absent, so reading a port stays a map lookup.
+    /** Pins currently driven by devices, indexed by port: each driving device's context and its value, matched by
+      * context identity, so equal devices remain distinct drivers. Ports no device drives are absent, so reading a port
+      * stays a map lookup, and the per-port list iterates without allocating.
       */
-    private val deviceDrives: Map[Port, Map[DeviceContextImpl, Boolean]] = Map.empty
+    private val deviceDrives: Map[Port, List[(DeviceContextImpl, Boolean)]] = Map.empty,
+    /** Bus-level watch registrations, in registration order. Empty unless a bus watch was registered, so the packed
+      * comparison in [[step]] costs nothing for simulations that never watch a bus.
+      */
+    private val busWatchers: Vector[GateProcessor.BusWatcher] = Vector.empty
 ) extends EngineState {
 
   private def schedule(after: SimDuration, ev: GateProcessor.Event): GateProcessor =
@@ -108,19 +120,37 @@ final case class GateProcessor(
   /** The current simulated instant. */
   inline def now: SimTime = t
 
+  /** The port's effective value. A port with drivers of its own reads them (agreeing: that value; disagreeing: no
+    * defined value); only an undriven port reads its wire group. Allocates nothing, so packed reads allocate nothing
+    * per bit.
+    */
   def get(port: Port): Option[Boolean] = {
-    // A port with drivers of its own reads them (agreeing: that value; disagreeing: None); only an undriven port
-    // reads its wire group.
-    val drives = deviceDrives.getOrElse(port, Map.empty)
-    if (drives.isEmpty) portValues(port).orElse(groupValues(c.groupOf(port)))
-    else
-      (portValues(port).toList ++ drives.values).distinct match {
-        case v :: Nil => Some(v)
-        case _ => None
+    val drives = deviceDrives.getOrElse(port, Nil)
+    if (drives.isEmpty) {
+      val own = portValue(port)
+      if (own.isDefined) own else groupValue(c.rootOf(port))
+    } else {
+      // A match, not `getOrElse`: its by-name default would capture `drives` in a closure per call.
+      val first = portValue(port) match {
+        case Some(value) => value
+        case None => drives.head._2
       }
+      var rest = drives
+      while (rest.nonEmpty && rest.head._2 == first) rest = rest.tail
+      if (rest.isEmpty) (if (first) GateProcessor.SomeTrue else GateProcessor.SomeFalse) else None
+    }
   }
 
+  /** The port's own driven value. `getOrElse` on the plain map allocates nothing per lookup, unlike a
+    * `withDefaultValue` map's `apply`, so packed reads stay allocation-free per bit.
+    */
+  private def portValue(port: Port): Option[Boolean] = portValues.getOrElse(port, None)
+
+  /** The wire group's resolved value, keyed by the group's root port. */
+  private def groupValue(root: Port): Option[Boolean] = groupValues.getOrElse(root, None)
+
   inline def get(bus: Ports): Vector[Option[Boolean]] = bus.map(get)
+
   inline def isLow(port: Port): Boolean = get(port) == Some(false)
   inline def isHigh(port: Port): Boolean = get(port) == Some(true)
 
@@ -134,6 +164,12 @@ final case class GateProcessor(
   def set(bus: Ports, newValue: Seq[Boolean]): GateProcessor =
     bus.zip(newValue).foldLeft(this) { case (sim1, (p, v)) => sim1.set(p, v) }
 
+  /** Release every bit of the bus at the current instant, one release per pin. */
+  def releaseBits(bus: Ports): GateProcessor = {
+    PackedBus.requireWidth(bus)
+    bus.foldLeft(this)((sim1, port) => sim1.unset(port))
+  }
+
   def setAfter(after: SimDuration, port: Port, newValue: Option[Boolean]): GateProcessor =
     schedule(after, PortChange(port, newValue))
 
@@ -144,6 +180,15 @@ final case class GateProcessor(
 
   def watch(port: Port)(callback: GateProcessor => GateProcessor): GateProcessor =
     copy(portObservers = portObservers + ((port, callback :: portObservers.getOrElse(port, Nil))))
+
+  /** Watch a bus's packed value: `callback` runs once per instant in which the packed value or floating mask changes,
+    * after every event of the instant and after the device callbacks, carrying the post-instant packed value and mask.
+    * An instant whose net change is none does not fire.
+    */
+  def watch(bus: Ports)(callback: BusUpdate => Unit): GateProcessor = {
+    PackedBus.requireWidth(bus)
+    copy(busWatchers = busWatchers :+ GateProcessor.BusWatcher(bus, callback))
+  }
 
   /** Process every event batch with timestamp <= `deadline`, in timestamp order. Batches with timestamp > `deadline`
     * are not processed.
@@ -188,7 +233,7 @@ final case class GateProcessor(
       }
       post = post.copy(events = post.events.tail).processEvents(sortedEvs)
     }
-    Some(post.runDeviceCallbacks(this))
+    Some(post.runDeviceCallbacks(this).notifyBusWatchers(this))
   }
 
   /** Run the device callbacks for this instant's net changes, in attach order then registration order. Each callback
@@ -213,6 +258,20 @@ final case class GateProcessor(
       s = ctx.current
     }
     s
+  }
+
+  /** Notify bus watchers whose bus's packed value or floating mask changed since `before`, in registration order. */
+  private def notifyBusWatchers(before: GateProcessor): GateProcessor = {
+    var i = 0
+    while (i < busWatchers.length) {
+      val watcher = busWatchers(i)
+      val bits = readBits(watcher.bus)
+      val mask = floatingMask(watcher.bus)
+      if (bits != before.readBits(watcher.bus) || mask != before.floatingMask(watcher.bus))
+        watcher.callback(BusUpdate(watcher.bus, bits, mask))
+      i += 1
+    }
+    this
   }
 
   /** Attach a device: settle the simulation to the current instant so `onAttach` sees the current levels, then run
@@ -240,8 +299,9 @@ final case class GateProcessor(
 
   /** Detach a device: cancel its pending drives, release every pin it currently drives, remove its sensitivities, then
     * run `onDetach`. Detaching a device that is not attached is a no-op. The release takes effect at once: the pins'
-    * groups re-resolve after the wire delay, and no synthetic callbacks fire for the release itself. A throwing
-    * `onDetach` is recorded as a [[Fault.DeviceFailure]] fault; the detach still completes.
+    * groups re-resolve after the wire delay, and no synthetic device callbacks fire for the release itself. Bus
+    * watchers are notified of the release like any other change at this instant. A throwing `onDetach` is recorded as a
+    * [[Fault.DeviceFailure]] fault; the detach still completes.
     */
   def detach(device: Device): GateProcessor =
     devices.find(_.device eq device) match {
@@ -255,7 +315,7 @@ final case class GateProcessor(
     else {
       val device = ctx.device
       val noPending = copy(events = cancelDrives(ctx, SimTime.Zero, None))
-      val drivenPorts = deviceDrives.collect { case (port, drives) if drives.contains(ctx) => port }
+      val drivenPorts = deviceDrives.collect { case (port, drives) if drives.exists(_._1 eq ctx) => port }
       val remainingDrives = drivenPorts.foldLeft(deviceDrives)((drives, port) => withoutDrive(drives, port, ctx))
       val removed = noPending.copy(
         devices = noPending.devices.filterNot(_ eq ctx),
@@ -265,13 +325,15 @@ final case class GateProcessor(
         .map(c.groupOf)
         .toSet
         .foldLeft(removed) { (s, group) => s.schedule(conf.wireDelay, PortGroupDrive(group)) }
-      try {
-        device.onDetach()
-        released
-      } catch {
-        case NonFatal(e) =>
-          released.copy(faults = released.faults :+ Fault.DeviceFailure(device.toString, e))
-      }
+      val afterDetach =
+        try {
+          device.onDetach()
+          released
+        } catch {
+          case NonFatal(e) =>
+            released.copy(faults = released.faults :+ Fault.DeviceFailure(device.toString, e))
+        }
+      afterDetach.notifyBusWatchers(this)
     }
 
   /** Schedule a device drive, cancelling the device's pending drives of the same pin scheduled at or after the new
@@ -309,10 +371,10 @@ final case class GateProcessor(
             }
           )
       }
-      if (newValue == sim1.groupValues(group)) sim1
+      if (newValue == sim1.groupValue(group.root)) sim1
       else {
         sim1
-          .copy(groupValues = sim1.groupValues + ((group, newValue)))
+          .copy(groupValues = sim1.groupValues + ((group.root, newValue)))
           .runObservers(group)
       }
 
@@ -332,7 +394,7 @@ final case class GateProcessor(
     * re-resolution after the wire delay. A drive to the current value is a no-op.
     */
   private def applyPortChange(port: Port, newValue: Option[Boolean]): GateProcessor =
-    if (newValue == portValues(port)) this
+    if (newValue == portValue(port)) this
     else copy(portValues = portValues + ((port, newValue))).propagateDrive(port)
 
   /** Propagate a drive of `port` through watching gates and schedule the group re-resolution after the wire delay. */
@@ -356,13 +418,34 @@ final case class GateProcessor(
       }
     }
 
+  /** `ctx`'s current drive in a port's drive list, matched by context identity. */
+  private def deviceDriveValue(
+      drives: List[(DeviceContextImpl, Boolean)],
+      ctx: DeviceContextImpl
+  ): Option[Boolean] = {
+    var rest = drives
+    while (rest.nonEmpty) {
+      if (rest.head._1 eq ctx) return Some(rest.head._2)
+      rest = rest.tail
+    }
+    None
+  }
+
+  /** A port's drive list with `ctx` driving `value`, replacing its previous drive of the port. */
+  private def withDrive(
+      drives: List[(DeviceContextImpl, Boolean)],
+      ctx: DeviceContextImpl,
+      value: Boolean
+  ): List[(DeviceContextImpl, Boolean)] =
+    (ctx, value) :: drives.filterNot(_._1 eq ctx)
+
   /** `drives` without `ctx`'s drive of `port`, dropping the port when no device drives remain. */
   private def withoutDrive(
-      drives: Map[Port, Map[DeviceContextImpl, Boolean]],
+      drives: Map[Port, List[(DeviceContextImpl, Boolean)]],
       port: Port,
       ctx: DeviceContextImpl
-  ): Map[Port, Map[DeviceContextImpl, Boolean]] = {
-    val remaining = drives(port) - ctx
+  ): Map[Port, List[(DeviceContextImpl, Boolean)]] = {
+    val remaining = drives(port).filterNot(_._1 eq ctx)
     if (remaining.isEmpty) drives - port else drives + ((port, remaining))
   }
 
@@ -372,12 +455,12 @@ final case class GateProcessor(
     * cancelled at detach, so the device is always attached here.
     */
   private def applyDeviceDrive(ctx: DeviceContextImpl, port: Port, newValue: Option[Boolean]): GateProcessor = {
-    val drives = deviceDrives.getOrElse(port, Map.empty)
-    if (drives.get(ctx) == newValue) this
+    val drives = deviceDrives.getOrElse(port, Nil)
+    if (deviceDriveValue(drives, ctx) == newValue) this
     else {
       val updated =
         newValue match {
-          case Some(v) => deviceDrives + ((port, drives + ((ctx, v))))
+          case Some(v) => deviceDrives + ((port, withDrive(drives, ctx, v)))
           case None => withoutDrive(deviceDrives, port, ctx)
         }
       copy(deviceDrives = updated).propagateDrive(port)
@@ -392,14 +475,14 @@ final case class GateProcessor(
 
   private def groupDrivenValues(group: PortGroup): List[Boolean] =
     c.portsOf(group).toList.flatMap { port =>
-      portValues(port).toList ++ deviceDrives.getOrElse(port, Map.empty).values
+      portValue(port).toList ++ deviceDrives.getOrElse(port, Nil).map(_._2)
     }
 
   private def runObservers(group: PortGroup): GateProcessor =
     c.portsOf(group).foldLeft(this)(_.runObservers(_))
 
   private def runObservers(port: Port): GateProcessor =
-    portObservers(port).foldLeft(this) { (sim1, f) => f(sim1) }
+    portObservers.getOrElse(port, Nil).foldLeft(this) { (sim1, f) => f(sim1) }
 }
 
 /** A sensitivity registration: when it fires for an instant's changes, and what to run. */

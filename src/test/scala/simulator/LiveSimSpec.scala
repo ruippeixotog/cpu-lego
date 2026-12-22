@@ -41,6 +41,8 @@ class LiveSimSpec extends BaseSpec {
       def get(bus: Ports): Vector[Option[Boolean]] = bus.map(get).toVector
     }
     def watch(port: Port)(callback: Option[Boolean] => Unit): Unit = ()
+    def releaseBits(bus: Ports): Unit = ()
+    def watch(bus: Ports)(callback: BusUpdate => Unit): Unit = ()
     def attach(device: Device): DeviceHandle = throw new UnsupportedOperationException("StubEngine attaches no devices")
   }
 
@@ -177,6 +179,21 @@ class LiveSimSpec extends BaseSpec {
         // ... and bounded by maxCatchUp (100 ms) plus quantum slop, never growing
         maxLag must be_<(250.millis)
         engine.now must be_>(SimTime.Zero + 100.ns)
+      } finally sim.stop()
+    }
+
+    "stamp packed drives with the injected clock" in {
+      val fakeNanos = new AtomicLong(0L)
+      val engine = new StubEngine
+      val sim = new LiveSim(() => engine, pacing = Pacing(1.us, per = 1.second), nanoTime = () => fakeNanos.get())
+      val bus = Vector(new Port)
+      sim.start()
+      try {
+        Thread.sleep(200) // let the loop spin up; the frozen clock means the engine stays at the zero instant
+        sim.setBits(bus, 1L)
+        sim.releaseBits(bus)
+        Thread.sleep(200) // let the inbox drain
+        engine.now must beEqualTo(SimTime.Zero)
       } finally sim.stop()
     }
   }

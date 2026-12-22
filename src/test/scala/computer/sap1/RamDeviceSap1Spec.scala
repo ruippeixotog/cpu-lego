@@ -32,26 +32,17 @@ class RamDevice(addr: Ports, data: Ports, we: Port, ce: Port) extends Device {
         address <- readWord(ctx, addr)
         word <- readWord(ctx, data)
       } mem(address) = word
-      releaseData(ctx)
+      ctx.release(data, SimDuration.Tick)
     } else if (ctx.read(ce) == Some(true)) {
       readWord(ctx, addr) match {
-        case Some(address) =>
-          data.zipWithIndex.foreach { case (port, i) => ctx.drive(port, Some(((mem(address) >> i) & 1) == 1)) }
-        case None => releaseData(ctx)
+        case Some(address) => ctx.driveBits(data, mem(address).toLong)
+        case None => ctx.release(data, SimDuration.Tick)
       }
-    } else releaseData(ctx)
+    } else ctx.release(data, SimDuration.Tick)
 
   /** The bus value, bit `i` from bus port `i`, or `None` when any port floats. */
   private def readWord(ctx: DeviceContext, bus: Ports): Option[Int] =
-    bus.zipWithIndex.foldLeft(Option(0)) { case (acc, (port, i)) =>
-      for {
-        value <- acc
-        bit <- ctx.read(port)
-      } yield if (bit) value | (1 << i) else value
-    }
-
-  private def releaseData(ctx: DeviceContext): Unit =
-    data.foreach(port => ctx.release(port))
+    if (ctx.floatingMask(bus) == 0L) Some(ctx.readBits(bus).toInt) else None
 }
 
 /** The SAP-1 with its gate-level RAM replaced by exposed RAM-side ports: the address bus, the system bus, and the RAM

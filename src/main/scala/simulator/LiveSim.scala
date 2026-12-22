@@ -109,6 +109,9 @@ class LiveSim(
   private val observedPorts = TrieMap.empty[Port, Unit]
   private val lastNotified = TrieMap.empty[Port, Option[Boolean]]
   private val subscribers = TrieMap.empty[Port, CopyOnWriteArrayList[Subscriber]]
+  // Touched only by the simulation thread, in a bus watcher's join entry.
+  private val observedBuses = scala.collection.mutable.Set.empty[Ports]
+  private val busSubscribers = TrieMap.empty[Ports, CopyOnWriteArrayList[BusSubscriber]]
   private val faultSubscribers = new CopyOnWriteArrayList[Fault => Unit]()
   private val failurePromise = Promise[Fault]()
 
@@ -177,12 +180,26 @@ class LiveSim(
   def set(bus: Ports, values: Seq[Boolean]): Unit =
     inbox.offer(InboxEntry(_.set(bus, values), Some(nanoTime())))
 
+  /** Release every bit of the bus; queued with its offer time and applied together by the simulation thread at the
+    * corresponding simulated instant when the inbox is next drained.
+    */
+  def releaseBits(bus: Ports): Unit = {
+    PackedBus.requireWidth(bus)
+    inbox.offer(InboxEntry(_.releaseBits(bus), Some(nanoTime())))
+  }
+
   // --- reads ---
 
   /** The port's effective value in the last published state. */
   def get(port: Port): Option[Boolean] = published.get().get(port)
 
   def get(bus: Ports): Vector[Option[Boolean]] = published.get().get(bus)
+
+  /** The bus's packed value in the last published state. */
+  override def readBits(bus: Ports): Long = published.get().readBits(bus)
+
+  /** The bus's floating mask in the last published state. */
+  override def floatingMask(bus: Ports): Long = published.get().floatingMask(bus)
 
   // --- observation ---
 
@@ -209,6 +226,28 @@ class LiveSim(
     subscribers.getOrElseUpdate(port, new CopyOnWriteArrayList[Subscriber]()).add(sub)
     ensureObserved(port)
     new PollSubscription(port, queue, () => unsubscribe(port, sub))
+  }
+
+  /** Run `callback` once per simulated instant in which the bus's packed value or floating mask changes; the bus's
+    * current packed value is reported to every new watcher first. Callbacks run sequentially on the notifier thread, in
+    * simulation order.
+    */
+  def watch(bus: Ports)(callback: BusUpdate => Unit): AutoCloseable = {
+    PackedBus.requireWidth(bus)
+    val sub = new BusSubscriber(callback)
+    // The join entry installs the engine watch (for the first watcher of the bus) and reads the initial value in one
+    // step on the simulation thread, so no change can slip between the two; the callback itself is subscribed only
+    // when the join is dispatched (see BusJoin).
+    inbox.offer(
+      InboxEntry(
+        e => {
+          if (observedBuses.add(bus)) e.watch(bus)(u => pendingNotifications += u)
+          pendingNotifications += BusJoin(sub, BusUpdate(bus, e.readBits(bus), e.floatingMask(bus)))
+        },
+        None
+      )
+    )
+    () => unsubscribeBus(bus, sub)
   }
 
   // --- devices ---
@@ -272,11 +311,17 @@ class LiveSim(
         )
       )
 
-  /** Port changes observed during the current pacing quantum, in simulation order. Buffered on the simulation thread
-    * and dispatched only after the new state is published, so an observer that reads back through [[get]] always sees
-    * the change it is being notified about — never the previous state.
+  /** A new bus watcher's join, at its place in the notification sequence: dispatching it subscribes the watcher and
+    * reports the bus's value as read when the join entry applied. Changes before it in the sequence go out before the
+    * watcher is subscribed, changes after it go to the watcher too, so its reports stay in simulation order.
     */
-  private val pendingNotifications = ListBuffer.empty[PortUpdate]
+  private case class BusJoin(subscriber: BusSubscriber, update: BusUpdate)
+
+  /** Port and bus changes and bus joins observed during the current pacing quantum, in simulation order. Buffered on
+    * the simulation thread and dispatched only after the new state is published, so an observer that reads back through
+    * [[get]] always sees the change it is being notified about — never the previous state.
+    */
+  private val pendingNotifications = ListBuffer.empty[PortUpdate | BusUpdate | BusJoin]
 
   /** Dispatch the quantum's buffered notifications, in order. Runs on the simulation thread, after publishing. */
   private def dispatchNotifications(): Unit = {
@@ -285,17 +330,45 @@ class LiveSim(
     updates.foreach(dispatch)
   }
 
-  /** Deduplicate the processor's observer reports down to exactly one notification per effective-value change, then fan
-    * out to subscribers. Runs on the simulation thread; only touches concurrent structures.
+  /** Deduplicate the processor's port observer reports down to exactly one notification per effective-value change,
+    * then fan out to subscribers. Bus updates need no deduplication: the engine watch fires only on a net change, so
+    * consecutive updates of a bus always differ. Runs on the simulation thread; only touches concurrent structures.
     */
-  private def dispatch(u: PortUpdate): Unit =
-    if (lastNotified.get(u.port) != Some(u.value)) {
-      lastNotified.put(u.port, u.value)
-      subscribers.get(u.port).foreach(_.forEach(_.deliver(u)))
-    }
+  private def dispatch(u: PortUpdate | BusUpdate | BusJoin): Unit = u match {
+    case u: PortUpdate =>
+      if (lastNotified.get(u.port) != Some(u.value)) {
+        lastNotified.put(u.port, u.value)
+        subscribers.get(u.port).foreach(_.forEach(_.deliver(u)))
+      }
+    case u: BusUpdate =>
+      busSubscribers.get(u.bus).foreach(_.forEach(sub => deliverBus(sub.callback, u)))
+    case BusJoin(sub, update) =>
+      sub.synchronized {
+        if (!sub.closed) {
+          busSubscribers.getOrElseUpdate(update.bus, new CopyOnWriteArrayList[BusSubscriber]()).add(sub)
+          deliverBus(sub.callback, update)
+        }
+      }
+  }
+
+  private def deliverBus(callback: BusUpdate => Unit, u: BusUpdate): Unit = {
+    Future {
+      try callback(u)
+      catch { case e: Exception => e.printStackTrace() }
+    }(notifierEc)
+    ()
+  }
 
   private def unsubscribe(port: Port, sub: Subscriber): Unit =
     subscribers.get(port).foreach(_.remove(sub))
+
+  private def unsubscribeBus(bus: Ports, sub: BusSubscriber): Unit =
+    sub.synchronized {
+      // Closing before the join dispatches prevents the subscription; the flag and the removal are atomic against
+      // dispatching the join, which holds the same lock.
+      sub.closed = true
+      busSubscribers.get(bus).foreach(_.remove(sub))
+    }
 
   // --- pacing diagnostics ---
 
@@ -430,6 +503,11 @@ class LiveSim(
   }
 
   // --- internals ---
+
+  /** One bus watcher registration. `closed` is guarded by this subscriber's lock, shared with dispatching its join. */
+  private final class BusSubscriber(val callback: BusUpdate => Unit) {
+    var closed = false
+  }
 
   private sealed trait Subscriber {
     def deliver(u: PortUpdate): Unit
