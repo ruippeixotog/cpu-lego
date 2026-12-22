@@ -22,13 +22,10 @@ final class DeviceSAP1 private[sap1] (
   def load()(using ExecutionContext): Future[Unit] = {
     val done = programmer.load(sap1.prog)
     sim.set(programmer.start, true)
-    // Lower start and observe it low before completing, so the next load's raise is a real rising edge. The
-    // programmer's future completes a phase after `prog` and `write` go low, so observing `start` low is enough —
-    // and if the programmer was detached mid-load, its failure reaches the caller instead of hanging on lines the
-    // detach released.
-    done.transformWith { result =>
+    // Observe start low before completing, so the next load's raise is a real rising edge.
+    done.flatMap { _ =>
       sim.set(programmer.start, false)
-      Sync.awaitPort(sim, programmer.start, Some(false)).transform(_ => result)
+      Sync.awaitPort(sim, programmer.start, Some(false))
     }
   }
 

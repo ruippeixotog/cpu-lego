@@ -159,7 +159,8 @@ class ProgrammerSpec extends BaseSpec {
               sap1.out.ports.zipWithIndex.map { case (port, i) => s"out$i" -> port }
           val watches = ports.map { case (name, port) =>
             sim.watch(port) { update =>
-              trace.synchronized { trace += name -> update.value }
+              // Recording stops at the halt, so the clock edge after it is never in the trace.
+              if (!halted.isCompleted) trace.synchronized { trace += name -> update.value }
               if (name == "hlt" && update.value == Some(true)) halted.trySuccess(())
               ()
             }
@@ -179,12 +180,7 @@ class ProgrammerSpec extends BaseSpec {
       out2 must beEqualTo(Some(22))
       trace1("write").count(_ == Some(true)) must beEqualTo(prog.length)
       trace1("hlt").count(_ == Some(true)) must beEqualTo(1)
-      trace1 - "clk" must beEqualTo(trace2 - "clk")
-      // The clock makes one more edge after hlt rises, and that edge's notification races the watch closing above:
-      // either run may miss it, but the delivered clock traces are prefixes of the same sequence.
-      val (clk1, clk2) = (trace1("clk"), trace2("clk"))
-      math.abs(clk1.length - clk2.length) must beLessThanOrEqualTo(1)
-      clk1.take(clk2.length) must beEqualTo(clk2.take(clk1.length))
+      trace1 must beEqualTo(trace2)
     }
   }
 }
