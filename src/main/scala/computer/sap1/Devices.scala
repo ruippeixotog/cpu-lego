@@ -8,8 +8,8 @@ import simulator.*
 import util.Implicits.*
 
 /** The SAP-1 programmer as a [[Device]]: the same per-word write protocol as [[Programmer.load]], with each phase held
-  * for `phaseDelay` of simulated time through delayed drives instead of wall-clock waits, so a load is deterministic and
-  * its speed is the simulator's pacing, not the protocol's.
+  * for `phaseDelay` of simulated time through delayed drives instead of wall-clock waits, so a load is deterministic
+  * and its speed is the simulator's pacing, not the protocol's.
   *
   * The device owns the `ramIn` lines while attached and holds `prog` and `write` low between loads. [[load]] queues a
   * program from the host; raising [[start]] begins loading it — the whole waveform is scheduled at that instant — and
@@ -18,10 +18,19 @@ import util.Implicits.*
   * [[start]] is high. The future fails if the device is detached before the load completes.
   *
   * @param phaseDelay
-  *   simulated time per protocol phase; must cover the circuit's settling bound, as [[SAP1.phaseBound]] does
+  *   simulated time per protocol phase; must cover the circuit's settling bound, as [[SAP1.phaseBound]] does, and be
+  *   small enough that a full load's scheduled delays fit in a [[SimDuration]]
   */
 final class ProgrammerDevice(ramIn: Input, phaseDelay: SimDuration) extends Device {
   require(phaseDelay > SimDuration.Zero, "phaseDelay must be positive")
+  // A full load schedules delays up to (3 * words + 1) * phaseDelay; beyond that bound the multiplication in
+  // `schedule` overflows and throws inside the start callback, hanging the load.
+  try {
+    val _ = phaseDelay * (3L * (1 << ramIn.addr.length) + 1)
+  } catch {
+    case _: ArithmeticException =>
+      throw new IllegalArgumentException("phaseDelay too large: a full load's delays would overflow")
+  }
 
   /** Raise to begin loading the queued program. */
   val start: Port = new Port
@@ -97,8 +106,8 @@ final class ProgrammerDevice(ramIn: Input, phaseDelay: SimDuration) extends Devi
   }
 }
 
-/** The SAP-1 clock driver as a [[Device]]: while its [[run]] pin is high it toggles `clkSig` every `halfPeriod`
-  * of simulated time, until `hlt` is high at a clock edge.
+/** The SAP-1 clock driver as a [[Device]]: while its [[run]] pin is high it toggles `clkSig` every `halfPeriod` of
+  * simulated time, until `hlt` is high at a clock edge.
   *
   * The device owns `clkSig` while attached and drives it low from attach, so the host must not drive `clkSig` itself;
   * the host controls the clock through [[run]] alone. `hlt` is sampled only at the clock's own edges — each a full
