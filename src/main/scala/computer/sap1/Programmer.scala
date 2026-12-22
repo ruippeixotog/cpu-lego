@@ -12,6 +12,15 @@ case class Data(value: Int)
 
 type MemEntry = Instr | Data
 
+extension (entry: MemEntry) {
+
+  /** The entry's RAM bits, `width` wide: an instruction's encoding, or a data word's value. */
+  def bits(width: Int): Seq[Boolean] = entry match {
+    case instr: Instr => instr.repr
+    case Data(value) => value.toBoolVec(width)
+  }
+}
+
 object Programmer {
 
   /** Load the program into the SAP1's RAM through the live sim, one word at a time, with a hardware-style write
@@ -28,7 +37,8 @@ object Programmer {
     * Every wait is a wall-clock phase bound composed through [[scala.concurrent.Future]]; there are no wire
     * observations and no simulator internals involved. The bound is conservative: it covers the worst-case
     * combinational settling time of the whole circuit, so no level check can complete before the wires have settled.
-    * Returns a Future completing once the whole program is stored and `prog` is released.
+    * Returns a Future completing once the whole program is stored and `prog` is released. The device-mode counterpart
+    * is [[ProgrammerDevice]].
     */
   def load(
       sim: Sim,
@@ -40,10 +50,7 @@ object Programmer {
     require(addr + prog.length <= (1 << ramIn.addr.length), "program does not fit in RAM")
     prog match {
       case entry :: rest =>
-        val data = entry match {
-          case instr: Instr => instr.repr
-          case Data(value) => value.toBoolVec(8)
-        }
+        val data = entry.bits(ramIn.data.length)
         sim.set(ramIn.prog, true)
         sim.set(ramIn.addr, addr.toBoolVec(ramIn.addr.length))
         sim.set(ramIn.data, data)
