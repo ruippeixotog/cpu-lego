@@ -109,39 +109,39 @@ object SimTime {
   }
 }
 
-/** A clock frequency. */
-opaque type Frequency = Double
+/** A clock frequency in simulated time: cycles per simulated second. */
+opaque type SimFrequency = Double
 
-object Frequency {
+object SimFrequency {
 
   /** A frequency of `x` hertz. */
-  def hz(x: Double): Frequency = {
+  def hz(x: Double): SimFrequency = {
     require(x > 0 && x.isFinite, "frequency must be positive")
     x
   }
 
-  extension (f: Frequency) {
+  extension (f: SimFrequency) {
     def inHz: Double = f
 
     /** Half the period, rounded to the nearest tick and at least one tick. */
     def halfPeriod: SimDuration =
       math.max(1L, math.round(TimeBase.TicksPerSecond.toDouble / (2 * f)))
 
-    def period: SimDuration = Math.multiplyExact(Frequency.halfPeriod(f), 2L)
+    def period: SimDuration = Math.multiplyExact(SimFrequency.halfPeriod(f), 2L)
   }
 }
 
-// Frequency literals: `1.Hz`, `500.kHz`, `1.0205.MHz`.
+// SimFrequency literals: `1.Hz`, `500.kHz`, `1.0205.MHz`.
 extension (x: Double) {
-  def Hz: Frequency = Frequency.hz(x)
-  def kHz: Frequency = Frequency.hz(x * 1e3)
-  def MHz: Frequency = Frequency.hz(x * 1e6)
+  def Hz: SimFrequency = SimFrequency.hz(x)
+  def kHz: SimFrequency = SimFrequency.hz(x * 1e3)
+  def MHz: SimFrequency = SimFrequency.hz(x * 1e6)
 }
 
 extension (n: Int) {
-  @targetName("HzInt") def Hz: Frequency = Frequency.hz(n.toDouble)
-  @targetName("kHzInt") def kHz: Frequency = Frequency.hz(n.toDouble * 1e3)
-  @targetName("MHzInt") def MHz: Frequency = Frequency.hz(n.toDouble * 1e6)
+  @targetName("HzInt") def Hz: SimFrequency = SimFrequency.hz(n.toDouble)
+  @targetName("kHzInt") def kHz: SimFrequency = SimFrequency.hz(n.toDouble * 1e3)
+  @targetName("MHzInt") def MHz: SimFrequency = SimFrequency.hz(n.toDouble * 1e6)
 }
 
 /** How fast a live simulation runs: simulated time per wall-clock time, as an exact integer ratio of ticks per

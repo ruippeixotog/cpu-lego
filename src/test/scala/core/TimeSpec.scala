@@ -61,7 +61,7 @@ class TimeSpec extends BaseSpec {
     }
   }
 
-  "Frequency" should {
+  "SimFrequency" should {
 
     "derive half-periods, rounded to the nearest tick" in {
       1.0205.MHz.halfPeriod must beEqualTo(490.ns)
@@ -75,13 +75,13 @@ class TimeSpec extends BaseSpec {
     }
 
     "clamp the half-period to at least one tick near the ceiling" in {
-      Frequency.hz(1e12).halfPeriod must beEqualTo(SimDuration.Tick)
+      SimFrequency.hz(1e12).halfPeriod must beEqualTo(SimDuration.Tick)
     }
 
     "reject a non-positive frequency" in {
-      Frequency.hz(0) must throwA[IllegalArgumentException]
-      Frequency.hz(-1) must throwA[IllegalArgumentException]
-      Frequency.hz(Double.NaN) must throwA[IllegalArgumentException]
+      SimFrequency.hz(0) must throwA[IllegalArgumentException]
+      SimFrequency.hz(-1) must throwA[IllegalArgumentException]
+      SimFrequency.hz(Double.NaN) must throwA[IllegalArgumentException]
     }
   }
 
