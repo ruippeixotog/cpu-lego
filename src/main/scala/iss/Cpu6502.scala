@@ -75,6 +75,9 @@ class Cpu6502(val bus: Bus6502) {
       (if (value == 0) Cpu6502.FlagZ else 0) | (value & 0x80) | Cpu6502.FlagU
   }
 
+  /** Whether a status flag is set. */
+  private[iss] def flag(mask: Int): Boolean = (p & mask) != 0
+
   /** Sets or clears one status flag, preserving the others. */
   private[iss] def setFlag(flag: Int, on: Boolean): Unit = {
     p = (if (on) p | flag else p & ~flag) | Cpu6502.FlagU

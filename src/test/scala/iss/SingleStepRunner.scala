@@ -55,10 +55,7 @@ object SingleStepRunner {
   /** Base URL of the SingleStepTests suites at [[Revision]]; per-opcode files live under `6502/v1`. */
   val BaseUrl = s"https://raw.githubusercontent.com/SingleStepTests/65x02/$Revision"
 
-  /** The 151 documented NMOS 6502 opcodes, pinned independently of [[Microcode]]: the suites run for exactly this set,
-    * so a missing micro-program fails its suite instead of silently dropping it, and the spec asserts the table covers
-    * this set and nothing else.
-    */
+  /** The 151 documented NMOS 6502 opcodes, listed independently of [[Microcode]]. */
   val documentedOpcodes: Vector[Int] = Vector(
     0x00, 0x01, 0x05, 0x06, 0x08, 0x09, 0x0a, 0x0d, 0x0e, 0x10, 0x11, 0x15, 0x16, 0x18, 0x19, 0x1d, 0x1e, 0x20, 0x21,
     0x24, 0x25, 0x26, 0x28, 0x29, 0x2a, 0x2c, 0x2d, 0x2e, 0x30, 0x31, 0x35, 0x36, 0x38, 0x39, 0x3d, 0x3e, 0x40, 0x41,

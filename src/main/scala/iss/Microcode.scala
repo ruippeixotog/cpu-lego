@@ -140,32 +140,28 @@ private[iss] object Microcode {
 
   // --- implied: one dummy read of the next opcode byte, then `commit` ---
 
-  private def implied(commit: Step): List[Step] = List(c => { c.bus.read(c.pc); commit(c) })
+  private def implied(commit: Step): List[Step] = List(c => { readPc(c); commit(c) })
 
-  // --- read-modify-write fragments: read, dummy write of the old value, write of the new ---
+  // --- read-modify-write fragments: each mode forms its address, then `modify` ---
 
-  private def rmwZeroPage(op: (Cpu6502, Int) => Int): List[Step] = List(
-    fetchAdl,
-    c => { c.dl = c.bus.read(c.adl) },
-    c => { c.bus.write(c.adl, c.dl); c.dl = op(c, c.dl) },
-    c => { c.bus.write(c.adl, c.dl) }
+  private def absAddr(c: Cpu6502): Int = (c.adh << 8) | c.adl
+
+  /** Read, dummy write of the old value, write of the new. */
+  private def modify(addr: Cpu6502 => Int)(op: (Cpu6502, Int) => Int): List[Step] = List(
+    c => { c.dl = c.bus.read(addr(c)) },
+    c => { c.bus.write(addr(c), c.dl); c.dl = op(c, c.dl) },
+    c => { c.bus.write(addr(c), c.dl) }
   )
+
+  private def rmwZeroPage(op: (Cpu6502, Int) => Int): List[Step] = fetchAdl :: modify(_.adl)(op)
 
   private def rmwZeroPageX(op: (Cpu6502, Int) => Int): List[Step] = List(
     fetchAdl,
-    c => { c.bus.read(c.adl); c.adl = (c.adl + c.x) & 0xff },
-    c => { c.dl = c.bus.read(c.adl) },
-    c => { c.bus.write(c.adl, c.dl); c.dl = op(c, c.dl) },
-    c => { c.bus.write(c.adl, c.dl) }
-  )
+    c => { c.bus.read(c.adl); c.adl = (c.adl + c.x) & 0xff }
+  ) ::: modify(_.adl)(op)
 
-  private def rmwAbsolute(op: (Cpu6502, Int) => Int): List[Step] = List(
-    fetchAdl,
-    fetchAdh,
-    c => { c.dl = c.bus.read((c.adh << 8) | c.adl) },
-    c => { c.bus.write((c.adh << 8) | c.adl, c.dl); c.dl = op(c, c.dl) },
-    c => { c.bus.write((c.adh << 8) | c.adl, c.dl) }
-  )
+  private def rmwAbsolute(op: (Cpu6502, Int) => Int): List[Step] =
+    fetchAdl :: fetchAdh :: modify(absAddr)(op)
 
   private def rmwAbsoluteX(op: (Cpu6502, Int) => Int): List[Step] = List(
     fetchAdl,
@@ -175,11 +171,8 @@ private[iss] object Microcode {
       c.bus.read((c.adh << 8) | (sum & 0xff))
       c.adl = sum & 0xff
       c.adh = (c.adh + (sum >> 8)) & 0xff
-    },
-    c => { c.dl = c.bus.read((c.adh << 8) | c.adl) },
-    c => { c.bus.write((c.adh << 8) | c.adl, c.dl); c.dl = op(c, c.dl) },
-    c => { c.bus.write((c.adh << 8) | c.adl, c.dl) }
-  )
+    }
+  ) ::: modify(absAddr)(op)
 
   // --- branches: the taken path inserts its extra cycles dynamically ---
 
@@ -202,10 +195,24 @@ private[iss] object Microcode {
 
   // --- stack helpers ---
 
+  /** Dummy read of the next opcode byte; the value is ignored. */
+  private val readPc: Step = c => { c.bus.read(c.pc) }
+
+  /** Dummy read of the current stack top; the value is ignored. */
+  private val readStack: Step = c => { c.bus.read(0x100 | c.s) }
+
   private def pushByte(c: Cpu6502, v: Int): Unit = {
     c.bus.write(0x100 | c.s, v & 0xff)
     c.s = (c.s - 1) & 0xff
   }
+
+  private def pullByte(c: Cpu6502): Int = {
+    c.s = (c.s + 1) & 0xff
+    c.bus.read(0x100 | c.s)
+  }
+
+  /** Pushes the status byte with the B flag and bit 5 set, as BRK and PHP do. */
+  private def pushStatus(c: Cpu6502): Unit = pushByte(c, c.p | Cpu6502.FlagB | Cpu6502.FlagU)
 
   /** Pulls a status byte: bit 5 is forced to 1, the B flag (bit 4) is not stored. */
   private def pullStatus(c: Cpu6502, v: Int): Unit = {
@@ -229,7 +236,7 @@ private[iss] object Microcode {
   }
 
   private def rolOp(c: Cpu6502, v: Int): Int = {
-    val carryIn = if ((c.p & Cpu6502.FlagC) != 0) 1 else 0
+    val carryIn = if (c.flag(Cpu6502.FlagC)) 1 else 0
     c.setFlag(Cpu6502.FlagC, (v & 0x80) != 0)
     val r = ((v << 1) | carryIn) & 0xff
     c.setNZ(r)
@@ -237,7 +244,7 @@ private[iss] object Microcode {
   }
 
   private def rorOp(c: Cpu6502, v: Int): Int = {
-    val carryIn = if ((c.p & Cpu6502.FlagC) != 0) 0x80 else 0
+    val carryIn = if (c.flag(Cpu6502.FlagC)) 0x80 else 0
     c.setFlag(Cpu6502.FlagC, (v & 0x01) != 0)
     val r = ((v >> 1) | carryIn) & 0xff
     c.setNZ(r)
@@ -270,7 +277,7 @@ private[iss] object Microcode {
     val a = c.a
     val m = c.dl
     val carryIn = c.p & Cpu6502.FlagC
-    if ((c.p & Cpu6502.FlagD) != 0) {
+    if (c.flag(Cpu6502.FlagD)) {
       // Seq. 1: accumulator and carry.
       var t = (a & 0xf0) + (m & 0xf0) + decimalAdjustLo(a, m, carryIn)
       if (t >= 0xa0) t += 0x60
@@ -297,7 +304,7 @@ private[iss] object Microcode {
     val a = c.a
     val m = c.dl
     val carryIn = c.p & Cpu6502.FlagC
-    if ((c.p & Cpu6502.FlagD) != 0) {
+    if (c.flag(Cpu6502.FlagD)) {
       // Seq. 3; all flags are exactly as in binary mode.
       var al = (a & 0x0f) - (m & 0x0f) + carryIn - 1
       if (al < 0) al = ((al - 0x06) & 0x0f) - 0x10
@@ -526,14 +533,14 @@ private[iss] object Microcode {
     on(0xde)(rmwAbsoluteX(decOp))
 
     // branches
-    on(0x10)(branch(c => (c.p & Cpu6502.FlagN) == 0))
-    on(0x30)(branch(c => (c.p & Cpu6502.FlagN) != 0))
-    on(0x50)(branch(c => (c.p & Cpu6502.FlagV) == 0))
-    on(0x70)(branch(c => (c.p & Cpu6502.FlagV) != 0))
-    on(0x90)(branch(c => (c.p & Cpu6502.FlagC) == 0))
-    on(0xb0)(branch(c => (c.p & Cpu6502.FlagC) != 0))
-    on(0xd0)(branch(c => (c.p & Cpu6502.FlagZ) == 0))
-    on(0xf0)(branch(c => (c.p & Cpu6502.FlagZ) != 0))
+    on(0x10)(branch(!_.flag(Cpu6502.FlagN)))
+    on(0x30)(branch(_.flag(Cpu6502.FlagN)))
+    on(0x50)(branch(!_.flag(Cpu6502.FlagV)))
+    on(0x70)(branch(_.flag(Cpu6502.FlagV)))
+    on(0x90)(branch(!_.flag(Cpu6502.FlagC)))
+    on(0xb0)(branch(_.flag(Cpu6502.FlagC)))
+    on(0xd0)(branch(!_.flag(Cpu6502.FlagZ)))
+    on(0xf0)(branch(_.flag(Cpu6502.FlagZ)))
 
     // JMP
     on(0x4c)(
@@ -559,7 +566,7 @@ private[iss] object Microcode {
     on(0x20)(
       List(
         fetchAdl,
-        c => { c.bus.read(0x100 | c.s) },
+        readStack,
         c => pushByte(c, c.pc >> 8),
         c => pushByte(c, c.pc),
         c => { c.adh = c.bus.read(c.pc); c.pc = (c.adh << 8) | c.adl }
@@ -569,10 +576,10 @@ private[iss] object Microcode {
     // RTS: pulls the return address, then a dummy read before PC+1
     on(0x60)(
       List(
-        c => { c.bus.read(c.pc) },
-        c => { c.bus.read(0x100 | c.s); c.s = (c.s + 1) & 0xff },
-        c => { c.adl = c.bus.read(0x100 | c.s); c.s = (c.s + 1) & 0xff },
-        c => { c.adh = c.bus.read(0x100 | c.s) },
+        readPc,
+        readStack,
+        c => { c.adl = pullByte(c) },
+        c => { c.adh = pullByte(c) },
         c => {
           val target = (c.adh << 8) | c.adl
           c.bus.read(target)
@@ -584,11 +591,11 @@ private[iss] object Microcode {
     // RTI: pulls the status (bit 5 forced, B not stored) then the return address
     on(0x40)(
       List(
-        c => { c.bus.read(c.pc) },
-        c => { c.bus.read(0x100 | c.s); c.s = (c.s + 1) & 0xff },
-        c => { pullStatus(c, c.bus.read(0x100 | c.s)); c.s = (c.s + 1) & 0xff },
-        c => { c.adl = c.bus.read(0x100 | c.s); c.s = (c.s + 1) & 0xff },
-        c => { c.adh = c.bus.read(0x100 | c.s); c.pc = (c.adh << 8) | c.adl }
+        readPc,
+        readStack,
+        c => pullStatus(c, pullByte(c)),
+        c => { c.adl = pullByte(c) },
+        c => { c.adh = pullByte(c); c.pc = (c.adh << 8) | c.adl }
       )
     )
 
@@ -598,39 +605,29 @@ private[iss] object Microcode {
         c => { c.bus.read(c.pc); c.pc = (c.pc + 1) & 0xffff },
         c => pushByte(c, c.pc >> 8),
         c => pushByte(c, c.pc),
-        c => { pushByte(c, c.p | 0x30); c.setFlag(Cpu6502.FlagI, true) },
+        c => { pushStatus(c); c.setFlag(Cpu6502.FlagI, true) },
         c => { c.adl = c.bus.read(0xfffe) },
         c => { c.adh = c.bus.read(0xffff); c.pc = (c.adh << 8) | c.adl }
       )
     )
 
     // stack pushes
-    on(0x48)(
-      List(
-        c => { c.bus.read(c.pc) },
-        c => pushByte(c, c.a)
-      )
-    )
-    on(0x08)(
-      List(
-        c => { c.bus.read(c.pc) },
-        c => pushByte(c, c.p | 0x30)
-      )
-    )
+    on(0x48)(List(readPc, c => pushByte(c, c.a)))
+    on(0x08)(List(readPc, c => pushStatus(c)))
 
     // stack pulls
     on(0x68)(
       List(
-        c => { c.bus.read(c.pc) },
-        c => { c.bus.read(0x100 | c.s); c.s = (c.s + 1) & 0xff },
-        c => { c.a = c.bus.read(0x100 | c.s); c.setNZ(c.a) }
+        readPc,
+        readStack,
+        c => { c.a = pullByte(c); c.setNZ(c.a) }
       )
     )
     on(0x28)(
       List(
-        c => { c.bus.read(c.pc) },
-        c => { c.bus.read(0x100 | c.s); c.s = (c.s + 1) & 0xff },
-        c => pullStatus(c, c.bus.read(0x100 | c.s))
+        readPc,
+        readStack,
+        c => pullStatus(c, pullByte(c))
       )
     )
 
