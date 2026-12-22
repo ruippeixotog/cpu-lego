@@ -108,11 +108,29 @@ class DevicesSpec extends BaseSpec {
       sim.get(ramIn.data).sequence.map(_.toInt) must beEqualTo(Some(0x11))
     }
 
+    "reject a phaseDelay whose scheduled delays would overflow" in {
+      // Three phases per word plus the release phase, over a full 16-word RAM: the largest delay a load schedules
+      // is (3 * 16 + 1) * phaseDelay, so that product must fit in a SimDuration.
+      val maxPhaseDelay = SimDuration.fromTicks(Long.MaxValue / (3 * 16 + 1))
+      new ProgrammerDevice(bareRamIn, phaseDelay = maxPhaseDelay) must not(throwAn[IllegalArgumentException])
+      new ProgrammerDevice(bareRamIn, phaseDelay = maxPhaseDelay + SimDuration.Tick) must throwAn[
+        IllegalArgumentException
+      ]
+      new ProgrammerDevice(bareRamIn, phaseDelay = SimDuration.fromTicks(Long.MaxValue / 2)) must throwAn[
+        IllegalArgumentException
+      ]
+    }
+
     "fail the load when detached mid-load" in {
       val ramIn = bareRamIn
       val device = new ProgrammerDevice(ramIn, phaseDelay = 10.ns)
       val done = device.load(List(Data(0x11)))
-      val sim = bareEngine.attach(device).set(device.start, true).runTo(SimTime.Zero + 5.ns).detach(device).runTo(SimTime.Zero + 10.ns)
+      val sim = bareEngine
+        .attach(device)
+        .set(device.start, true)
+        .runTo(SimTime.Zero + 5.ns)
+        .detach(device)
+        .runTo(SimTime.Zero + 10.ns)
       sim.get(ramIn.prog) must beEqualTo(None)
       Await.result(done, Duration(10, "s")) must throwAn[IllegalStateException]
     }
@@ -198,7 +216,13 @@ class DevicesSpec extends BaseSpec {
     "fail done when detached before hlt" in {
       val clk, hlt = new Port
       val clock = new ClockDriverDevice(clk, hlt, halfPeriod = 10.ns)
-      bareEngine.set(clock.run, true).run().attach(clock).runTo(SimTime.Zero + 15.ns).detach(clock).runTo(SimTime.Zero + 20.ns)
+      bareEngine
+        .set(clock.run, true)
+        .run()
+        .attach(clock)
+        .runTo(SimTime.Zero + 15.ns)
+        .detach(clock)
+        .runTo(SimTime.Zero + 20.ns)
       Await.result(clock.done, Duration(10, "s")) must throwAn[IllegalStateException]
     }
   }
