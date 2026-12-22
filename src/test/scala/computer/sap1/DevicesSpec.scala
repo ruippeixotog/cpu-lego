@@ -139,7 +139,7 @@ class DevicesSpec extends BaseSpec {
       sim.get(clk) must beEqualTo(Some(true))
     }
 
-    "stop low when run falls and resume when it rises" in {
+    "stop after the pending edge when run falls and resume when it rises" in {
       val clk, hlt = new Port
       val clock = new ClockDriverDevice(clk, hlt, halfPeriod = 10.ns)
       var sim = bareEngine.set(clock.run, true).run().attach(clock).runTo(SimTime.Zero + 15.ns)

@@ -60,9 +60,10 @@ case class SAP1(prog: List[MemEntry], debug: Boolean = false) {
   private val phaseDelay: SimDuration = phaseBound
 
   // With the debug trace on, device mode paces slower: the simulator publishes state once per 5 ms quantum, and at
-  // this pace a quantum spans half a clock half period, so every half period gets its own published state and the
-  // trace shows each T-state once instead of repeating one published block.
-  private val debugDevicePacing: Pacing = Pacing(phaseDelay * 100L, per = 1.second)
+  // this pace a clock half period spans several quanta, so every half period gets its own published state even when
+  // the engine falls behind and catches up, and the trace shows each T-state once instead of skipping or repeating
+  // published blocks.
+  private val debugDevicePacing: Pacing = Pacing(500.us, per = 1.second)
 
   private[sap1] val clkOut = index.ports("sap1.clock.out")
   private val ringOut = index.buses("sap1.sequencer.ringCounter.out")
