@@ -43,14 +43,14 @@ object GateProcessor {
         p.set(out, initialLevel).watch(out)(_.toggleAfter(halfPeriod, out))
 
       case (p, Switch(in, out, enable)) =>
-        binaryOp(p, enable, in, out, 0) {
+        binaryOp(p, enable, in, out, SimDuration.Zero) {
           case (Some(true), v) => v
           case _ => None
         }
     }
   }
 
-  private def binaryOp(p: GateProcessor, port1: Port, port2: Port, out: Port, delay: Int)(
+  private def binaryOp(p: GateProcessor, port1: Port, port2: Port, out: Port, delay: SimDuration)(
       f: (Option[Boolean], Option[Boolean]) => Option[Boolean]
   ): GateProcessor = {
 
@@ -65,8 +65,8 @@ object GateProcessor {
     setup(Circuit(root, extraWires), Config.default, portNames)
   }
 
-  inline def setupAndRun(root: Component, maxTicks: Option[Long] = None): GateProcessor =
-    setup(root).run(maxTicks)
+  inline def setupAndRun(root: Component, until: Option[SimTime] = None): GateProcessor =
+    setup(root).run(until)
 }
 
 /** The functional gate-level simulation engine.
@@ -75,7 +75,7 @@ object GateProcessor {
   * new processor, time only moves forward through [[step]], [[runTo]] and [[run]], and nothing is shared between
   * threads. It is the reusable engine underneath live simulators (see [[Sim]]) and the workhorse of the test suite.
   *
-  * Simulation time is measured in ticks; delays and timestamps throughout are in ticks.
+  * Delays are [[SimDuration]]s and timestamps [[SimTime]]s.
   *
   * It is deliberately not a [[Sim]]: a Sim is a live, running simulation that peripherals interact with concurrently,
   * while a GateProcessor is a pure value that tests and simulators drive explicitly.
@@ -83,8 +83,8 @@ object GateProcessor {
 final case class GateProcessor(
     c: Circuit,
     conf: Config = Config.default,
-    private val t: Long = 0,
-    private val events: TreeMap[Long, Vector[GateProcessor.Event]] = TreeMap(),
+    private val t: SimTime = SimTime.Zero,
+    private val events: TreeMap[SimTime, Vector[GateProcessor.Event]] = TreeMap(),
     private val portValues: Map[Port, Option[Boolean]] = Map().withDefaultValue(None),
     private val portObservers: Map[Port, List[GateProcessor => GateProcessor]] = Map().withDefaultValue(Nil),
     private val groupValues: Map[PortGroup, Option[Boolean]] = Map().withDefaultValue(None),
@@ -102,10 +102,11 @@ final case class GateProcessor(
     private val deviceDrives: Map[Port, Map[DeviceContextImpl, Boolean]] = Map.empty
 ) extends EngineState {
 
-  private def schedule(after: Long, ev: GateProcessor.Event): GateProcessor =
+  private def schedule(after: SimDuration, ev: GateProcessor.Event): GateProcessor =
     copy(events = events + ((t + after, events.getOrElse(t + after, Vector()) :+ ev)))
 
-  inline def tick = t
+  /** The current simulated instant. */
+  inline def now: SimTime = t
 
   def get(port: Port): Option[Boolean] = {
     // A port with drivers of its own reads them (agreeing: that value; disagreeing: None); only an undriven port
@@ -124,7 +125,7 @@ final case class GateProcessor(
   inline def isHigh(port: Port): Boolean = get(port) == Some(true)
 
   def set(port: Port, newValue: Option[Boolean]): GateProcessor =
-    schedule(0, PortChange(port, newValue))
+    schedule(SimDuration.Zero, PortChange(port, newValue))
 
   inline def set(port: Port, newValue: Boolean): GateProcessor = set(port, Some(newValue))
   inline def unset(port: Port): GateProcessor = set(port, None)
@@ -133,12 +134,13 @@ final case class GateProcessor(
   def set(bus: Ports, newValue: Seq[Boolean]): GateProcessor =
     bus.zip(newValue).foldLeft(this) { case (sim1, (p, v)) => sim1.set(p, v) }
 
-  def setAfter(after: Long, port: Port, newValue: Option[Boolean]): GateProcessor =
+  def setAfter(after: SimDuration, port: Port, newValue: Option[Boolean]): GateProcessor =
     schedule(after, PortChange(port, newValue))
 
-  inline def setAfter(after: Long, port: Port, newValue: Boolean): GateProcessor = setAfter(after, port, Some(newValue))
-  inline def unsetAfter(after: Long, port: Port): GateProcessor = setAfter(after, port, None)
-  inline def toggleAfter(after: Long, port: Port): GateProcessor = setAfter(after, port, get(port).map(!_))
+  inline def setAfter(after: SimDuration, port: Port, newValue: Boolean): GateProcessor =
+    setAfter(after, port, Some(newValue))
+  inline def unsetAfter(after: SimDuration, port: Port): GateProcessor = setAfter(after, port, None)
+  inline def toggleAfter(after: SimDuration, port: Port): GateProcessor = setAfter(after, port, get(port).map(!_))
 
   def watch(port: Port)(callback: GateProcessor => GateProcessor): GateProcessor =
     copy(portObservers = portObservers + ((port, callback :: portObservers.getOrElse(port, Nil))))
@@ -146,7 +148,7 @@ final case class GateProcessor(
   /** Process every event batch with timestamp <= `deadline`, in timestamp order. Batches with timestamp > `deadline`
     * are not processed.
     */
-  def runTo(deadline: Long): GateProcessor = {
+  def runTo(deadline: SimTime): GateProcessor = {
     var s: GateProcessor = this
     var next = s.step(Some(deadline))
     while (next.isDefined) {
@@ -156,26 +158,26 @@ final case class GateProcessor(
     s
   }
 
-  @tailrec def run(maxTicks: Option[Long] = None): GateProcessor =
-    step(maxTicks) match {
+  @tailrec def run(until: Option[SimTime] = None): GateProcessor =
+    step(until) match {
       case None => this
-      case Some(next) => next.run(maxTicks)
+      case Some(next) => next.run(until)
     }
 
   /** Process every event batch at the smallest timestamp with pending events, including zero-delay events those batches
-    * schedule at the same tick. If no events are scheduled, return unchanged.
+    * schedule at the same instant. If no events are scheduled, return unchanged.
     */
   def step(): GateProcessor = step(None).getOrElse(this)
 
-  def step(maxTicks: Option[Long] = None): Option[GateProcessor] = {
+  def step(until: Option[SimTime] = None): Option[GateProcessor] = {
     if (events.isEmpty) return None
 
     val t1 = events.head._1
-    if (maxTicks.exists(t1 > _)) return None
+    if (until.exists(t1 > _)) return None
 
     // Drain batches while events remain at t1: zero-delay events (Switch outputs) form further batches at the same
-    // tick, and device callbacks run once, after all of them. Device drives have delay >= 1, so callbacks cannot
-    // add events at t1.
+    // instant, and device callbacks run once, after all of them. Device drives have positive delay, so callbacks
+    // cannot add events at t1.
     var post = copy(t = t1)
     while (post.events.headOption.exists(_._1 == t1)) {
       val evs = post.events.head._2
@@ -189,10 +191,10 @@ final case class GateProcessor(
     Some(post.runDeviceCallbacks(this))
   }
 
-  /** Run the device callbacks for this tick's net changes, in attach order then registration order. Each callback runs
-    * after every event of the tick, seeing the post-tick values, and drives issued through its context schedule into
-    * the threaded processor. A throwing callback is recorded as a [[Fault.DeviceFailure]] fault and the remaining
-    * callbacks still run; the device stays attached.
+  /** Run the device callbacks for this instant's net changes, in attach order then registration order. Each callback
+    * runs after every event of the instant, seeing the post-instant values, and drives issued through its context
+    * schedule into the threaded processor. A throwing callback is recorded as a [[Fault.DeviceFailure]] fault and the
+    * remaining callbacks still run; the device stays attached.
     */
   private def runDeviceCallbacks(before: GateProcessor): GateProcessor = {
     val fired = for {
@@ -213,7 +215,7 @@ final case class GateProcessor(
     s
   }
 
-  /** Attach a device: settle the simulation to the current tick so `onAttach` sees the current levels, then run
+  /** Attach a device: settle the simulation to the current instant so `onAttach` sees the current levels, then run
     * `onAttach` at the current instant. Attaching an already-attached device is a no-op. A throwing `onAttach` is
     * recorded as a [[Fault.DeviceFailure]] fault; the device stays attached.
     */
@@ -252,7 +254,7 @@ final case class GateProcessor(
     if (!devices.exists(_ eq ctx)) this
     else {
       val device = ctx.device
-      val noPending = copy(events = cancelDrives(ctx, Long.MinValue, None))
+      val noPending = copy(events = cancelDrives(ctx, SimTime.Zero, None))
       val drivenPorts = deviceDrives.collect { case (port, drives) if drives.contains(ctx) => port }
       val remainingDrives = drivenPorts.foldLeft(deviceDrives)((drives, port) => withoutDrive(drives, port, ctx))
       val removed = noPending.copy(
@@ -273,13 +275,13 @@ final case class GateProcessor(
     }
 
   /** Schedule a device drive, cancelling the device's pending drives of the same pin scheduled at or after the new
-    * drive's time (inertial drives). Called only through a [[DeviceContext]], which enforces `delay >= 1`.
+    * drive's time (inertial drives). Called only through a [[DeviceContext]], which enforces a positive delay.
     */
   private[simulator] def driveDevice(
       ctx: DeviceContextImpl,
       port: Port,
       value: Option[Boolean],
-      delay: Int
+      delay: SimDuration
   ): GateProcessor = {
     copy(events = cancelDrives(ctx, t + delay, Some(port))).schedule(delay, DeviceDrive(ctx, port, value))
   }
@@ -337,20 +339,20 @@ final case class GateProcessor(
   private def propagateDrive(port: Port): GateProcessor =
     runObservers(port).schedule(conf.wireDelay, PortGroupDrive(c.groupOf(port)))
 
-  /** The pending events with `ctx`'s drives at or after tick `from` cancelled, restricted to `port` when given. */
+  /** The pending events with `ctx`'s drives at or after `from` cancelled, restricted to `port` when given. */
   private def cancelDrives(
       ctx: DeviceContextImpl,
-      from: Long,
+      from: SimTime,
       port: Option[Port]
-  ): TreeMap[Long, Vector[GateProcessor.Event]] =
-    events.flatMap { case (tick, evs) =>
-      if (tick < from) Some(tick -> evs)
+  ): TreeMap[SimTime, Vector[GateProcessor.Event]] =
+    events.flatMap { case (at, evs) =>
+      if (at < from) Some(at -> evs)
       else {
         val kept = evs.filterNot {
           case DeviceDrive(c, p, _) => (c eq ctx) && port.forall(_ eq p)
           case _ => false
         }
-        if (kept.nonEmpty) Some(tick -> kept) else None
+        if (kept.nonEmpty) Some(at -> kept) else None
       }
     }
 
@@ -400,7 +402,7 @@ final case class GateProcessor(
     portObservers(port).foldLeft(this) { (sim1, f) => f(sim1) }
 }
 
-/** A sensitivity registration: when it fires for a tick's changes, and what to run. */
+/** A sensitivity registration: when it fires for an instant's changes, and what to run. */
 private[simulator] sealed trait DeviceRegistration {
   def f: () => Unit
   def fires(before: GateProcessor, after: GateProcessor): Boolean
@@ -441,10 +443,10 @@ private[simulator] final class DeviceContextImpl(val device: Device) extends Dev
 
   def read(port: Port): Option[Boolean] = current.get(port)
 
-  def drive(port: Port, value: Option[Boolean], delay: Int = 1): Unit = {
-    require(delay >= 1, "delay must be >= 1")
+  def drive(port: Port, value: Option[Boolean], delay: SimDuration = SimDuration.Tick): Unit = {
+    require(delay > SimDuration.Zero, "delay must be positive")
     current = current.driveDevice(this, port, value, delay)
   }
 
-  def release(port: Port, delay: Int = 1): Unit = drive(port, None, delay)
+  def release(port: Port, delay: SimDuration = SimDuration.Tick): Unit = drive(port, None, delay)
 }

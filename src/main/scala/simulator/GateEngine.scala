@@ -17,11 +17,11 @@ final class GateEngine(private var p: GateProcessor) extends Engine {
 
   def get(bus: Ports): Vector[Option[Boolean]] = p.get(bus)
 
-  def runTo(deadline: Long): Unit = p = p.runTo(deadline)
+  def runTo(deadline: SimTime): Unit = p = p.runTo(deadline)
 
   def step(): Unit = p = p.step()
 
-  def tick: Long = p.tick
+  def now: SimTime = p.now
 
   def faults: Seq[Fault] = p.faults
 

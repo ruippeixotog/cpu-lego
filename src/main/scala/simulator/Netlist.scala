@@ -14,10 +14,11 @@ import core.*
   * union-find (path compression and union by rank) and compacted to dense net ids. Net 0 is reserved for the
   * [[core.Low]] constant, net 1 for [[core.High]].
   *
-  * Primitives are stored in struct-of-arrays form, holding net ids (except `clockHalfPeriod`, which holds ticks):
+  * Primitives are stored in struct-of-arrays form, holding net ids (except `clockHalfPeriodTicks`, which holds raw
+  * ticks):
   *   - NAND: `nandIn1`, `nandIn2`, `nandOut`
   *   - Switch: `switchIn`, `switchEn`, `switchOut`
-  *   - Clock: `clockHalfPeriod`, `clockOut`
+  *   - Clock: `clockHalfPeriodTicks`, `clockOut`
   *
   * Per-net driver and reader lists are CSR arrays (`driverOffsets`/`driverEntries`, `readerOffsets`/`readerEntries`).
   * Entries pack a primitive reference; see [[Netlist.packRef]]. Drivers are NAND, Switch (tri-state) and Clock outputs;
@@ -50,8 +51,8 @@ final class Netlist private (
     val switchEn: Array[Int],
     /** Switch output net ids. */
     val switchOut: Array[Int],
-    /** Clock half periods in ticks. */
-    val clockHalfPeriod: Array[Int],
+    /** Clock half periods in raw ticks, the IR boundary for [[SimDuration]]. */
+    val clockHalfPeriodTicks: Array[Long],
     /** Clock output net ids. */
     val clockOut: Array[Int],
     /** CSR offsets into `driverEntries`, length `netCount + 1`. */
@@ -243,7 +244,7 @@ object Netlist {
     val primA = new ArrayBuffer[Int]()
     val primB = new ArrayBuffer[Int]()
     val primC = new ArrayBuffer[Int]()
-    val primAux = new ArrayBuffer[Int]()
+    val primAux = new ArrayBuffer[Long]()
     val wireA = new ArrayBuffer[Int]()
     val wireB = new ArrayBuffer[Int]()
     val names = new ArrayBuffer[(Int, String)]()
@@ -266,7 +267,7 @@ object Netlist {
       primA += idOf(n.in1)
       primB += idOf(n.in2)
       primC += idOf(n.out)
-      primAux += 0
+      primAux += 0L
     }
 
     def addSwitch(s: Switch): Unit = {
@@ -275,7 +276,7 @@ object Netlist {
       primA += idOf(s.in)
       primB += idOf(s.out)
       primC += idOf(s.enable)
-      primAux += 0
+      primAux += 0L
     }
 
     def addClock(c: Clock): Unit = {
@@ -284,7 +285,7 @@ object Netlist {
       primA += -1
       primB += idOf(c.out)
       primC += -1
-      primAux += c.halfPeriod
+      primAux += c.halfPeriod.ticks
     }
 
     def addWire(a: Port, c: Port): Unit = {
@@ -385,7 +386,7 @@ object Netlist {
     val switchIn = new Array[Int](nSwitches)
     val switchEn = new Array[Int](nSwitches)
     val switchOut = new Array[Int](nSwitches)
-    val clockHalfPeriod = new Array[Int](nClocks)
+    val clockHalfPeriodTicks = new Array[Long](nClocks)
     val clockOut = new Array[Int](nClocks)
     var jn = 0
     var js = 0
@@ -404,7 +405,7 @@ object Netlist {
           switchEn(js) = netOfPort(b.primC(i))
           js += 1
         case ClockKind =>
-          clockHalfPeriod(jc) = b.primAux(i)
+          clockHalfPeriodTicks(jc) = b.primAux(i)
           clockOut(jc) = netOfPort(b.primB(i))
           jc += 1
       }
@@ -503,7 +504,7 @@ object Netlist {
       switchIn = switchIn,
       switchEn = switchEn,
       switchOut = switchOut,
-      clockHalfPeriod = clockHalfPeriod,
+      clockHalfPeriodTicks = clockHalfPeriodTicks,
       clockOut = clockOut,
       driverOffsets = driverOffsets,
       driverEntries = driverEntries,

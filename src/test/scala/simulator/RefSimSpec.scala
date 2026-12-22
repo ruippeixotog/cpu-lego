@@ -59,7 +59,7 @@ class RefSimSpec extends BaseSpec {
     (in1, in2, out, Circuit(List(NAND(in1, in2, out)), Nil))
   }
 
-  private def clockCircuit(halfPeriod: Int): (Port, Circuit) = {
+  private def clockCircuit(halfPeriod: SimDuration): (Port, Circuit) = {
     val clk = newPort()
     (clk, Circuit(List(Clock(halfPeriod, clk)), Nil))
   }
@@ -87,7 +87,7 @@ class RefSimSpec extends BaseSpec {
   "RefSim" should {
 
     "start and stop" in {
-      val (_, circuit) = clockCircuit(10)
+      val (_, circuit) = clockCircuit(10.ns)
       val sim = RefSim(circuit)
 
       sim.isRunning must beFalse
@@ -104,7 +104,7 @@ class RefSimSpec extends BaseSpec {
     }
 
     "reject a second start while running" in {
-      val (_, circuit) = clockCircuit(10)
+      val (_, circuit) = clockCircuit(10.ns)
       val sim = RefSim(circuit)
 
       sim.start()
@@ -314,12 +314,12 @@ class RefSimSpec extends BaseSpec {
     }
 
     "pace the simulation against the wall clock" in {
-      val (clk, circuit) = clockCircuit(10) // toggles every 10 ticks
-      val sim = RefSim(circuit, ticksPerSecond = 1000)
+      val (clk, circuit) = clockCircuit(10.ns) // toggles every 10 ns of simulated time
+      val sim = RefSim(circuit, pacing = Pacing(1.us, per = 1.second))
       val sub = sim.subscribe(clk)
 
       sim.start()
-      Thread.sleep(200) // ~200 ticks -> ~20 toggles
+      Thread.sleep(200) // ~200 ns of simulated time -> ~20 toggles
       sim.stop()
       Thread.sleep(100) // let the notifier drain
 

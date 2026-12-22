@@ -99,7 +99,7 @@ class SimulatorSpec extends BaseSpec {
       val sim = GateProcessor
         .setup(comp)
         .set(in1, Some(true))
-        .run(Some(200)) // let the first drive settle: a single driver is no fault
+        .run(Some(SimTime.Zero + 200.ns)) // let the first drive settle: a single driver is no fault
         .set(in2, Some(false))
         .run() // the second drive disagrees persistently: one Contention fault
       sim.faults must haveSize(1)

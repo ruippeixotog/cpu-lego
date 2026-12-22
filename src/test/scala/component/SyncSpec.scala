@@ -35,7 +35,7 @@ class SyncSpec extends BaseSpec with SequentialScenarios {
 
     "assert resetSync asynchronously and release it synchronously" in {
       val resetN = newPort()
-      val (dom, comp) = buildComponent { clockDomain(clock(100), Some(resetN)) }
+      val (dom, comp) = buildComponent { clockDomain(clock(100.ns), Some(resetN)) }
 
       runPlan(
         comp,
@@ -50,7 +50,7 @@ class SyncSpec extends BaseSpec with SequentialScenarios {
     "disable the reset by default, so resetSync never poisons a capture" in {
       val d = newBus(4)
       val (outs, comp) = buildComponent {
-        val dom = clockDomain(clock(100))
+        val dom = clockDomain(clock(100.ns))
         given ClockDomain = dom
         (dom, reg(d, syncReset = dom.resetSync))
       }
@@ -85,19 +85,19 @@ class SyncSpec extends BaseSpec with SequentialScenarios {
     "start unset" in forAll(Gen.choose(1, 20)) { n =>
       val d = newBus(n)
       val (outs, comp) = buildComponent {
-        given ClockDomain = clockDomain(clock(100))
+        given ClockDomain = clockDomain(clock(100.ns))
         reg(d)
       }
-      val sim = GateProcessor.setupAndRun(comp, Some(1000))
+      val sim = GateProcessor.setupAndRun(comp, Some(SimTime.Zero + 1000.ns))
       foreach(outs.ports) { out => sim.get(out) must beNone }
     }
 
     "capture d on the rising edge when en is High" in forAll { (ins: Vector[LogicLevel]) =>
       val (outs, comp) = buildComponent {
-        given ClockDomain = clockDomain(clock(100))
+        given ClockDomain = clockDomain(clock(100.ns))
         reg(Bus.of(ins.length)(ins))
       }
-      val sim = GateProcessor.setupAndRun(comp, Some(250))
+      val sim = GateProcessor.setupAndRun(comp, Some(SimTime.Zero + 250.ns))
       sim.get(outs).sequence must beSome(ins.map(_.toBool))
     }
 
@@ -105,7 +105,7 @@ class SyncSpec extends BaseSpec with SequentialScenarios {
       val d = newBus(4)
       val en = newPort()
       val (outs, comp) = buildComponent {
-        given ClockDomain = clockDomain(clock(100))
+        given ClockDomain = clockDomain(clock(100.ns))
         reg(d, en)
       }
       val v1 = List(true, false, true, false)
@@ -126,7 +126,7 @@ class SyncSpec extends BaseSpec with SequentialScenarios {
       val d = newBus(4)
       val en, rst = newPort()
       val (outs, comp) = buildComponent {
-        given ClockDomain = clockDomain(clock(100))
+        given ClockDomain = clockDomain(clock(100.ns))
         reg(d, en, syncReset = rst, resetValue = 0xa) // 0xA = 1010
       }
       val reset = List(false, true, false, true)
@@ -147,7 +147,7 @@ class SyncSpec extends BaseSpec with SequentialScenarios {
       val d = newBus(4)
       val en, resetN = newPort()
       val (outs, comp) = buildComponent {
-        val dom = clockDomain(clock(100), Some(resetN))
+        val dom = clockDomain(clock(100.ns), Some(resetN))
         given ClockDomain = dom
         reg(d, en, syncReset = dom.resetSync)
       }
@@ -197,7 +197,7 @@ class SyncSpec extends BaseSpec with SequentialScenarios {
 
     "build at width 64" in {
       val (outs, comp) = buildComponent {
-        given ClockDomain = clockDomain(clock(100))
+        given ClockDomain = clockDomain(clock(100.ns))
         (
           reg(newBus(64), syncReset = High, resetValue = Long.MinValue),
           syncCounter(64, load = High, loadValue = -1L),
@@ -238,7 +238,7 @@ class SyncSpec extends BaseSpec with SequentialScenarios {
     "count up on enabled clock edges and hold when disabled" in {
       val en, load = newPort()
       val (outs, comp) = buildComponent {
-        given ClockDomain = clockDomain(clock(100))
+        given ClockDomain = clockDomain(clock(100.ns))
         syncCounter(2, en, load)
       }
       outs.length must beEqualTo(2)
@@ -260,7 +260,7 @@ class SyncSpec extends BaseSpec with SequentialScenarios {
     "load synchronously, winning over enable" in {
       val en, load = newPort()
       val (outs, comp) = buildComponent {
-        given ClockDomain = clockDomain(clock(100))
+        given ClockDomain = clockDomain(clock(100.ns))
         syncCounter(4, en, load, loadValue = 0xa)
       }
 
@@ -326,7 +326,7 @@ class SyncSpec extends BaseSpec with SequentialScenarios {
     "shift toward the MSB by default" in {
       val in, en = newPort()
       val (outs, comp) = buildComponent {
-        given ClockDomain = clockDomain(clock(100))
+        given ClockDomain = clockDomain(clock(100.ns))
         shiftReg(4, in, en)
       }
 
@@ -347,7 +347,7 @@ class SyncSpec extends BaseSpec with SequentialScenarios {
     "shift toward the LSB when dir is High" in {
       val in, en = newPort()
       val (outs, comp) = buildComponent {
-        given ClockDomain = clockDomain(clock(100))
+        given ClockDomain = clockDomain(clock(100.ns))
         shiftReg(4, in, en, dir = High)
       }
 
@@ -367,7 +367,7 @@ class SyncSpec extends BaseSpec with SequentialScenarios {
     "hold its contents when en is Low" in {
       val in, en = newPort()
       val (outs, comp) = buildComponent {
-        given ClockDomain = clockDomain(clock(100))
+        given ClockDomain = clockDomain(clock(100.ns))
         shiftReg(4, in, en)
       }
 

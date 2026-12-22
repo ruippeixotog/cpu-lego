@@ -35,7 +35,7 @@ abstract class BaseSpec extends Specification with ScalaCheck {
   def runPlan(comp: Component, plan: (Int, GateProcessor => Result | GateProcessor)*): Result = {
     var sim = GateProcessor.setup(comp)
     foreach(plan.toList.sortBy(_._1)) { case (tick, f) =>
-      sim = sim.run(Some(tick))
+      sim = sim.run(Some(SimTime.Zero + tick.ns))
       f(sim) match {
         case r: Result => r.updateMessage(s"At t=$tick: " + _)
         case sim1: GateProcessor => sim = sim1; ok

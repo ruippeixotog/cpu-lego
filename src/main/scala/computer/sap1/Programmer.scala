@@ -1,5 +1,6 @@
 package computer.sap1
 
+import scala.concurrent.duration.FiniteDuration
 import scala.concurrent.{ExecutionContext, Future}
 
 import component.sap1.*
@@ -33,7 +34,7 @@ object Programmer {
       sim: Sim,
       ramIn: Input,
       prog: List[MemEntry],
-      phaseBoundMs: Long,
+      phaseBound: FiniteDuration,
       addr: Int = 0
   )(using ExecutionContext): Future[Unit] = {
     require(addr + prog.length <= (1 << ramIn.addr.length), "program does not fit in RAM")
@@ -48,16 +49,16 @@ object Programmer {
         sim.set(ramIn.data, data)
         sim.set(ramIn.write, false)
         for {
-          _ <- Sync.after(phaseBoundMs)
+          _ <- Sync.after(phaseBound)
           _ = sim.set(ramIn.write, true)
-          _ <- Sync.after(phaseBoundMs)
+          _ <- Sync.after(phaseBound)
           _ = sim.set(ramIn.write, false)
-          _ <- Sync.after(phaseBoundMs)
-          _ <- load(sim, ramIn, rest, phaseBoundMs, addr + 1)
+          _ <- Sync.after(phaseBound)
+          _ <- load(sim, ramIn, rest, phaseBound, addr + 1)
         } yield ()
       case Nil =>
         sim.set(ramIn.prog, false)
-        Sync.after(phaseBoundMs)
+        Sync.after(phaseBound)
     }
   }
 }

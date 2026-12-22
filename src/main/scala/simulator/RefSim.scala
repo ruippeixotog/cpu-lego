@@ -1,5 +1,7 @@
 package simulator
 
+import scala.concurrent.duration.*
+
 import core.*
 
 /** The reference live simulator: a thread-safe [[Sim]] running full gate-level simulation, paced against the wall
@@ -12,8 +14,9 @@ import core.*
   *   the gate graph to simulate
   * @param conf
   *   gate and wire delays
-  * @param ticksPerSecond
-  *   simulation ticks per wall-clock second while running
+  * @param pacing
+  *   simulated time covered per wall-clock time while running; [[Pacing.RealTime]] is real time. The default covers 1
+  *   us of simulated time per wall-clock second
   * @param onFault
   *   what to do when the engine reports a fault: [[FaultPolicy.Halt]] (the default) stops the simulation loop on the
   *   first fault, [[FaultPolicy.Continue]] keeps simulating and only notifies [[LiveSim.faults]] subscribers
@@ -24,10 +27,10 @@ import core.*
 final class RefSim(
     circuit: Circuit,
     conf: Config = Config.default,
-    ticksPerSecond: Long = 1000,
+    pacing: Pacing = Pacing(1.us, per = 1.second),
     onFault: FaultPolicy = FaultPolicy.Halt,
     portNames: Map[Port, String] = Map.empty
-) extends LiveSim(() => GateEngine(GateProcessor.setup(circuit, conf, portNames)), ticksPerSecond, onFault)
+) extends LiveSim(() => GateEngine(GateProcessor.setup(circuit, conf, portNames)), pacing, onFault)
 
 object RefSim {
 
@@ -37,8 +40,9 @@ object RefSim {
     *   the gate graph to simulate
     * @param conf
     *   gate and wire delays
-    * @param ticksPerSecond
-    *   simulation ticks per wall-clock second while running
+    * @param pacing
+    *   simulated time covered per wall-clock time while running; [[Pacing.RealTime]] is real time. The default covers 1
+    *   us of simulated time per wall-clock second
     * @param onFault
     *   what to do when the engine reports a fault: [[FaultPolicy.Halt]] (the default) stops the simulation loop on the
     *   first fault, [[FaultPolicy.Continue]] keeps simulating and only notifies [[LiveSim.faults]] subscribers
@@ -49,9 +53,9 @@ object RefSim {
   def apply(
       circuit: Circuit,
       conf: Config = Config.default,
-      ticksPerSecond: Long = 1000,
+      pacing: Pacing = Pacing(1.us, per = 1.second),
       onFault: FaultPolicy = FaultPolicy.Halt,
       portNames: Map[Port, String] = Map.empty
   ): RefSim =
-    new RefSim(circuit, conf, ticksPerSecond, onFault, portNames)
+    new RefSim(circuit, conf, pacing, onFault, portNames)
 }

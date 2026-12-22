@@ -15,7 +15,7 @@ Each fact cites its source using the keys below. Page numbers for Sather are the
 
 ## Conventions
 
-- **1 tick = 1 ns** (#5 §B, #12). PHI0 is a `Clock` with `halfPeriod = 490` ticks.
+- **1 tick = 1 ns** (#5 §B, #12). PHI0 is a `Clock` with `halfPeriod = 490.ns`.
 - A **CPU cycle** starts at a PHI0 falling edge. PHI0 is low for the first half (PHI1), and high for the second (PHI2).
 - The **horizontal state** `hc` runs 0–64 within a scan line. The **vertical count** `v` is a 9-bit value that runs `$0FA`–`$1FF` (§6).
 - "Floating" means that nothing drives the data bus, so a read returns the video byte from the same cycle (§6.3).
@@ -123,7 +123,7 @@ An enhanced IIe (65C02 + enhanced ROMs) becomes a configuration option with #86,
 
 ### 3.2 Decision: uniform PHI0 is enough
 
-We keep #8 §C's default: **a uniform PHI0 with `halfPeriod = 490` ticks**, 980 ns per cycle, i.e. **1.020408 MHz**. This is 0.007% slower than the real composite rate. Video counts PHI0 cycles in the 65 × 262 structure.
+We keep #8 §C's default: **a uniform PHI0 with `halfPeriod = 490.ns`**, 980 ns per cycle, i.e. **1.020408 MHz**. This is 0.007% slower than the real composite rate. Video counts PHI0 cycles in the 65 × 262 structure.
 
 Reasons:
 
@@ -416,7 +416,7 @@ Every checkpoint hash of the three M3 scenarios matches, frame and audio. The re
 
 ### M5 (#85): real time
 
-- Sustained simulated clock **≥ 1.0204 MHz**, i.e. ≥ 100% of real time for `halfPeriod = 490`: 17,030 cycles per 16.6894 ms frame. #85 currently says 1.0205 MHz, which a 490-tick PHI0 can't reach by definition (§9).
+- Sustained simulated clock **≥ 1.0204 MHz**, i.e. ≥ 100% of real time for `halfPeriod = 490.ns`: 17,030 cycles per 16.6894 ms frame. #85 currently says 1.0205 MHz, which a 490-tick PHI0 can't reach by definition (§9).
 - Measured during PoP gameplay on the reference machine, with zero audio underruns over a 10-minute session.
 - The golden hashes still match.
 

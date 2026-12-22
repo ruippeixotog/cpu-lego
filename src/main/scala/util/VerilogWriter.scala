@@ -104,7 +104,7 @@ object VerilogWriter {
     }
 
     for (i <- netlist.clockOut.indices)
-      body += s"// clock with half period ${netlist.clockHalfPeriod(i)} ticks driving ${refs(netlist.clockOut(i))} " +
+      body += s"// clock with half period ${SimDuration.fromTicks(netlist.clockHalfPeriodTicks(i)).show} driving ${refs(netlist.clockOut(i))} " +
         "is not exported; drive the net from a testbench"
 
     val header =

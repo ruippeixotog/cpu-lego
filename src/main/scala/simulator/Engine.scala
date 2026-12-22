@@ -34,13 +34,13 @@ trait Engine {
   def get(bus: Ports): Vector[Option[Boolean]]
 
   /** Advance the simulation to `deadline`, processing every event batch with timestamp <= `deadline`. */
-  def runTo(deadline: Long): Unit
+  def runTo(deadline: SimTime): Unit
 
   /** Process the next scheduled event batch. If no events are scheduled, do nothing. */
   def step(): Unit
 
-  /** The current simulation tick. */
-  def tick: Long
+  /** The current simulated instant. For tests and workloads only: peripherals see ports, never time. */
+  def now: SimTime
 
   /** Faults the engine has recorded since it was created, in recording order. */
   def faults: Seq[Fault]
