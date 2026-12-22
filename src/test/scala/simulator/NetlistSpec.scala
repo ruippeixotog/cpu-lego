@@ -111,10 +111,10 @@ class NetlistSpec extends Specification {
 
       val nl = Netlist(top)
       val byName = nl.pins.map(p => p.name -> p).toMap
-      byName("in") must beEqualTo(Netlist.Pin("in", Some(Direction.Input), nl.netOf(in)))
-      byName("data[0]") must beEqualTo(Netlist.Pin("data[0]", Some(Direction.Inout), nl.netOf(bus(0))))
-      byName("data[1]") must beEqualTo(Netlist.Pin("data[1]", Some(Direction.Inout), nl.netOf(bus(1))))
-      byName("out") must beEqualTo(Netlist.Pin("out", Some(Direction.Output), nl.netOf(out)))
+      byName("in") must beEqualTo(Pin("in", Some(Direction.Input), in))
+      byName("data[0]") must beEqualTo(Pin("data[0]", Some(Direction.Inout), bus(0)))
+      byName("data[1]") must beEqualTo(Pin("data[1]", Some(Direction.Inout), bus(1)))
+      byName("out") must beEqualTo(Pin("out", Some(Direction.Output), out))
 
       // hierarchical names follow Index's scheme
       nl.nameOf(nl.netOf(in)) must beSome("in")

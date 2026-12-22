@@ -13,8 +13,9 @@ import testkit.*
 
 class PackedBusSpec extends BaseSpec {
 
-  private def emptyProcessor: GateProcessor =
-    GateProcessor.setup(Circuit(Nil, Nil), Config.default, Map.empty)
+  /** A processor over an empty circuit whose board pins are `ports`: devices may only attach to pins. */
+  private def emptyProcessor(ports: Port*): GateProcessor =
+    GateProcessor.setup(Circuit(Nil, Nil).withPins(boardPins(ports)), Config.default, Map.empty)
 
   private def busOf(width: Int): Ports = Vector.fill(width)(new Port)
 
@@ -37,7 +38,7 @@ class PackedBusSpec extends BaseSpec {
 
     "pack bus(0) as the LSB, with undefined bits reading as 0" in {
       val bus = busOf(8)
-      val sim = emptyProcessor.set(bus(0), true).set(bus(2), true).set(bus(7), false).run()
+      val sim = emptyProcessor().set(bus(0), true).set(bus(2), true).set(bus(7), false).run()
       sim.readBits(bus) must beEqualTo(0x05L)
       sim.undefinedMask(bus) must beEqualTo(0x7aL)
     }
@@ -56,7 +57,7 @@ class PackedBusSpec extends BaseSpec {
           seen += ((ctx.readBits(bus), ctx.undefinedMask(bus)))
         }
       )
-      val sim = emptyProcessor.attach(reader).attach(driver).runTo(SimTime.Zero + 1.ns)
+      val sim = emptyProcessor((bus :+ in)*).attach(reader).attach(driver).runTo(SimTime.Zero + 1.ns)
       sim.readBits(bus) must beEqualTo(0xffL)
       sim.undefinedMask(bus) must beEqualTo(0L)
       // The masked drive lands at 2 ns; the released high bits re-resolve a wire delay later.
@@ -73,7 +74,7 @@ class PackedBusSpec extends BaseSpec {
         ctx.driveBits(bus, 0xfL, 1.ns)
         ctx.onRise(in)(ctx.release(bus, 2.ns))
       })
-      val sim = emptyProcessor.attach(dev).runTo(SimTime.Zero + 1.ns)
+      val sim = emptyProcessor((bus :+ in)*).attach(dev).runTo(SimTime.Zero + 1.ns)
       sim.readBits(bus) must beEqualTo(0xfL)
       val sim2 = sim.set(in, true).runTo(SimTime.Zero + 1.ns)
       sim2.runTo(SimTime.Zero + 2.ns).readBits(bus) must beEqualTo(0xfL)
@@ -85,7 +86,7 @@ class PackedBusSpec extends BaseSpec {
       val bus = busOf(4)
       val x, y = new Port
       // The NAND drives bus(3) low; the device drives the low bits and contends on bus(3).
-      val circuit = Circuit(List(NAND(x, y, bus(3))), Nil)
+      val circuit = Circuit(List(NAND(x, y, bus(3))), Nil).withPins(boardPins(bus))
       val dev = device(ctx => ctx.driveBits(bus, 0xdL, 1.ns))
       val sim = GateProcessor
         .setup(circuit, Config.default, Map.empty)
@@ -101,10 +102,10 @@ class PackedBusSpec extends BaseSpec {
     "drive and read a full 64-bit bus, including bit 63" in {
       val bus = busOf(64)
       val dev = device(ctx => ctx.driveBits(bus, Long.MinValue | 0x5L))
-      val sim = emptyProcessor.attach(dev).runTo(SimTime.Zero + 1.ns)
+      val sim = emptyProcessor(bus*).attach(dev).runTo(SimTime.Zero + 1.ns)
       sim.readBits(bus) must beEqualTo(Long.MinValue | 0x5L)
       sim.undefinedMask(bus) must beEqualTo(0L)
-      val engine = new GateEngine(emptyProcessor)
+      val engine = new GateEngine(emptyProcessor(bus*))
       engine.setBits(bus, -1L)
       engine.runTo(SimTime.Zero)
       engine.readBits(bus) must beEqualTo(-1L)
@@ -115,13 +116,13 @@ class PackedBusSpec extends BaseSpec {
 
     "reject buses wider than 64 bits on every surface" in {
       val bus = busOf(65)
-      emptyProcessor.readBits(bus) must throwA[IllegalArgumentException]
-      emptyProcessor.undefinedMask(bus) must throwA[IllegalArgumentException]
-      val engine = new GateEngine(emptyProcessor)
+      emptyProcessor().readBits(bus) must throwA[IllegalArgumentException]
+      emptyProcessor().undefinedMask(bus) must throwA[IllegalArgumentException]
+      val engine = new GateEngine(emptyProcessor())
       engine.setBits(bus, 0L) must throwA[IllegalArgumentException]
       engine.watch(bus)(_ => ()) must throwA[IllegalArgumentException]
       val dev = device(ctx => ctx.driveBits(bus, 0L, 1.ns))
-      emptyProcessor.attach(dev).faults must contain(beLike { case Fault.DeviceFailure(_, e) =>
+      emptyProcessor().attach(dev).faults must contain(beLike { case Fault.DeviceFailure(_, e) =>
         e must beAnInstanceOf[IllegalArgumentException]
       })
       val sim = RefSim(Circuit(Nil, Nil))
@@ -133,7 +134,7 @@ class PackedBusSpec extends BaseSpec {
     "reject a non-positive packed drive delay, recording the failure as a fault" in {
       val bus = busOf(4)
       val dev = device(ctx => ctx.driveBits(bus, 0xfL, SimDuration.Zero))
-      val sim = emptyProcessor.attach(dev).runTo(SimTime.Zero + 10.ns)
+      val sim = emptyProcessor(bus*).attach(dev).runTo(SimTime.Zero + 10.ns)
       sim.undefinedMask(bus) must beEqualTo(0xfL)
       sim.faults must contain(beLike { case Fault.DeviceFailure(_, e) =>
         e must beAnInstanceOf[IllegalArgumentException]
@@ -147,7 +148,7 @@ class PackedBusSpec extends BaseSpec {
         ctx.driveBits(bus, 0xfL, 5.ns)
         ctx.onRise(in)(ctx.drive(bus(0), Some(false), 2.ns))
       })
-      val sim = emptyProcessor.attach(dev).set(in, true).runTo(SimTime.Zero + 2.ns)
+      val sim = emptyProcessor((bus :+ in)*).attach(dev).set(in, true).runTo(SimTime.Zero + 2.ns)
       sim.readBits(bus) must beEqualTo(0L)
       sim.undefinedMask(bus) must beEqualTo(0xeL)
       // The remaining bits of the packed drive still land at 5 ns; bit 0 is not overwritten.
@@ -163,7 +164,7 @@ class PackedBusSpec extends BaseSpec {
         ctx.drive(bus(0), Some(true), 5.ns)
         ctx.onRise(in)(ctx.driveBits(bus, 0x2L, 2.ns))
       })
-      val sim = emptyProcessor.attach(dev).set(in, true).runTo(SimTime.Zero + 5.ns)
+      val sim = emptyProcessor((bus :+ in)*).attach(dev).set(in, true).runTo(SimTime.Zero + 5.ns)
       sim.readBits(bus) must beEqualTo(0x2L)
       sim.undefinedMask(bus) must beEqualTo(0L)
     }
@@ -171,7 +172,7 @@ class PackedBusSpec extends BaseSpec {
     "cancel a pending packed drive on detach" in {
       val bus = busOf(4)
       val dev = device(ctx => ctx.driveBits(bus, 0xfL, 5.ns))
-      val engine = new GateEngine(emptyProcessor)
+      val engine = new GateEngine(emptyProcessor(bus*))
       val handle = engine.attach(dev)
       engine.runTo(SimTime.Zero)
       handle.detach()
@@ -181,7 +182,7 @@ class PackedBusSpec extends BaseSpec {
 
     "set, read and release bits through the Engine and its snapshot" in {
       val bus = busOf(8)
-      val engine = new GateEngine(emptyProcessor)
+      val engine = new GateEngine(emptyProcessor())
       engine.setBits(bus, 0xa5L)
       engine.runTo(SimTime.Zero)
       engine.readBits(bus) must beEqualTo(0xa5L)
@@ -199,7 +200,7 @@ class PackedBusSpec extends BaseSpec {
 
     "coalesce a multi-bit change in one instant into one notification" in {
       val bus = busOf(8)
-      val engine = new GateEngine(emptyProcessor)
+      val engine = new GateEngine(emptyProcessor())
       val seen = ListBuffer.empty[BusUpdate]
       engine.watch(bus)(seen += _)
       engine.setBits(bus, 0xa5L)
@@ -212,7 +213,7 @@ class PackedBusSpec extends BaseSpec {
 
     "not fire when an instant's net change is none" in {
       val bus = busOf(4)
-      val engine = new GateEngine(emptyProcessor)
+      val engine = new GateEngine(emptyProcessor())
       val seen = ListBuffer.empty[BusUpdate]
       engine.watch(bus)(seen += _)
       engine.setBits(bus, 0xfL)
@@ -226,7 +227,7 @@ class PackedBusSpec extends BaseSpec {
 
     "report the undefined mask as bits float and are driven" in {
       val bus = busOf(4)
-      val engine = new GateEngine(emptyProcessor)
+      val engine = new GateEngine(emptyProcessor())
       val seen = ListBuffer.empty[BusUpdate]
       engine.watch(bus)(seen += _)
       engine.setBits(bus, 0x5L)
@@ -238,7 +239,7 @@ class PackedBusSpec extends BaseSpec {
 
     "notify bus watchers when a detach releases the bus" in {
       val bus = busOf(4)
-      val engine = new GateEngine(emptyProcessor)
+      val engine = new GateEngine(emptyProcessor(bus*))
       val seen = ListBuffer.empty[BusUpdate]
       engine.watch(bus)(seen += _)
       val handle = engine.attach(device(ctx => ctx.driveBits(bus, 0xfL, 1.ns)))
@@ -253,7 +254,7 @@ class PackedBusSpec extends BaseSpec {
 
     "notify bus watchers of a detach once the groups re-resolve" in {
       val bus = busOf(4)
-      val engine = new GateEngine(emptyProcessor)
+      val engine = new GateEngine(emptyProcessor(bus*))
       val seen = ListBuffer.empty[BusUpdate]
       engine.watch(bus)(seen += _)
       val handle = engine.attach(device(ctx => ctx.driveBits(bus, 0xfL, 1.ns)))
@@ -307,7 +308,7 @@ class PackedBusSpec extends BaseSpec {
       val fakeNanos = new AtomicLong(0L)
       val sim =
         new LiveSim(
-          () => new GateEngine(emptyProcessor),
+          () => new GateEngine(emptyProcessor()),
           pacing = Pacing(1.us, per = 1.second),
           nanoTime = () => fakeNanos.get()
         )
@@ -383,7 +384,7 @@ class PackedBusSpec extends BaseSpec {
           }
         }
       })
-      emptyProcessor.attach(dev).runTo(SimTime.Zero + 1.ns).set(in, true).runTo(SimTime.Zero + 1.ns)
+      emptyProcessor((bus :+ in)*).attach(dev).runTo(SimTime.Zero + 1.ns).set(in, true).runTo(SimTime.Zero + 1.ns)
       checksum must not(beEqualTo(0L))
       allocated must beEqualTo(0L)
     }
