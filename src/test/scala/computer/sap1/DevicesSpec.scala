@@ -120,7 +120,7 @@ class DevicesSpec extends BaseSpec {
 
   "ClockDriverDevice" should {
 
-    "toggle while run is high and stop at the current level when hlt rises" in {
+    "toggle while run is high and stop once hlt is sampled high at an edge" in {
       val clk, hlt = new Port
       val clock = new ClockDriverDevice(clk, hlt, halfPeriod = 10.ns)
       var sim = bareEngine.set(clock.run, true).run().attach(clock)
@@ -132,10 +132,11 @@ class DevicesSpec extends BaseSpec {
       sim = sim.runTo(SimTime.Zero + 25.ns)
       sim.get(clk) must beEqualTo(Some(false))
 
-      // Halt during the low phase: the pending rise is cancelled, the clock stays low.
+      // Halt during the low phase: hlt is sampled at the clock's own edges, so the pending rise still lands and the
+      // clock stops high, with no further edges.
       sim = sim.set(hlt, true).runTo(SimTime.Zero + 100.ns)
       clock.done.isCompleted must beTrue
-      sim.get(clk) must beEqualTo(Some(false))
+      sim.get(clk) must beEqualTo(Some(true))
     }
 
     "stop low when run falls and resume when it rises" in {
@@ -177,12 +178,21 @@ class DevicesSpec extends BaseSpec {
       sim.get(clk) must beEqualTo(Some(false))
     }
 
-    "stop at a level when hlt rises before the attach drive lands" in {
+    "ignore a glitch on hlt between clock edges" in {
       val clk, hlt = new Port
       val clock = new ClockDriverDevice(clk, hlt, halfPeriod = 10.ns)
-      val sim = bareEngine.attach(clock).set(hlt, true).runTo(SimTime.Zero + 50.ns)
-      clock.done.isCompleted must beTrue
+      var sim = bareEngine.set(clock.run, true).run().attach(clock).runTo(SimTime.Zero + 15.ns)
+      sim.get(clk) must beEqualTo(Some(true))
+
+      // hlt pulses high and low again between edges: sampled only at the edges, it stops nothing.
+      sim = sim.set(hlt, true).runTo(SimTime.Zero + 17.ns).set(hlt, false).runTo(SimTime.Zero + 30.ns)
+      clock.done.isCompleted must beFalse
       sim.get(clk) must beEqualTo(Some(false))
+
+      // Held high, it is sampled at the next edge and the clock stops there.
+      sim = sim.set(hlt, true).runTo(SimTime.Zero + 100.ns)
+      clock.done.isCompleted must beTrue
+      sim.get(clk) must beEqualTo(Some(true))
     }
 
     "fail done when detached before hlt" in {
