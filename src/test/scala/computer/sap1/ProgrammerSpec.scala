@@ -51,6 +51,18 @@ class ProgrammerSpec extends BaseSpec {
       sim.get(sap1.ramIn.write) must beEqualTo(Some(false))
     }
 
+    "expose the package pins and format state through the declared probes in strict mode" in withLiveSap1(prog) {
+      (sap1, sim) =>
+        val pinNames = sim.pins.map(_.name)
+        pinNames must contain("clkSig", "clr", "ramIn_prog", "ramIn_write", "hlt")
+        pinNames must contain("ramIn_addr[0]", "ramIn_data[7]", "out[0]", "out[7]")
+
+        val captured = new java.io.ByteArrayOutputStream()
+        Console.withOut(captured) { sap1.printState(sim) }
+        captured.toString must contain("clk=")
+        captured.toString must contain("ram:")
+    }
+
     "reject a program that does not fit in RAM" in withLiveSap1(prog) { (sap1, sim) =>
       val tooLong = List.fill(17)(Data(0))
       Await.result(Programmer.load(sim, sap1.ramIn, tooLong, sap1.phaseBoundWall), Duration(60, "s")) must

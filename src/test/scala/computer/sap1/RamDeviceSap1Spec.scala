@@ -117,7 +117,7 @@ class RamDeviceSap1Spec extends BaseSpec {
       val we, ce = new Port
       val ram = new RamDevice(addr, data, we, ce)
       val attached = GateProcessor
-        .setup(Circuit(Nil, Nil), Config.default, Map.empty)
+        .setup(Circuit(Nil, Nil).withPins(boardPins(addr ++ data ++ Seq(we, ce))), Config.default, Map.empty)
         .set(addr, 1.toBoolVec(2))
         .set(data, 42.toBoolVec(8))
         .set(we, true)
@@ -136,7 +136,7 @@ class RamDeviceSap1Spec extends BaseSpec {
       val we, ce = new Port
       val ram = new RamDevice(addr, data, we, ce)
       val attached = GateProcessor
-        .setup(Circuit(Nil, Nil), Config.default, Map.empty)
+        .setup(Circuit(Nil, Nil).withPins(boardPins(addr ++ data ++ Seq(we, ce))), Config.default, Map.empty)
         .set(addr, 1.toBoolVec(2))
         .set(we, false)
         .set(ce, true)
@@ -196,9 +196,16 @@ class RamDeviceSap1Spec extends BaseSpec {
           ramIn.data.ports.foldLeft(sim.set(ramIn.prog, false)) { (s, p) => s.unset(p) }.run()
       }
 
+    // The RAM device's ports and the board-level ports the harness drives and reads are pins of the flattened
+    // circuit, and the harness runs in strict mode.
+    val boardPorts =
+      addrD.ports ++ dataD.ports ++ ramIn.addr.ports ++ ramIn.data.ports ++ out.ports ++
+        Seq(weD, ceD, clkSig, clr, ramIn.prog, ramIn.write, hlt)
+    val circuit = Circuit(comp, extraWires).withPins(boardPins(boardPorts))
+    val portNames = Index(comp).ports.map { case (name, port) => port -> name }.toMap
     var sim = load(
       GateProcessor
-        .setup(comp, extraWires)
+        .setup(circuit, Config.default, portNames, strict = true)
         .attach(ram)
         .set(clkSig, false)
         .set(clr, false)

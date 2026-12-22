@@ -21,7 +21,22 @@ case class SAP1(prog: List[MemEntry], debug: Boolean = false) {
   }
 
   val clkSig, clr = newPort()
-  val ((hlt, out), comp) = buildComponent { sap1(clkSig, clr, ramIn) }
+
+  // The package pins: the board-level ports a host drives and reads. The inner component's own named ports stay
+  // internal (`sap1.*`); only these are pins of the top-level component.
+  val ((hlt, out), comp) = buildComponent {
+    val env = summon[BuilderEnv]
+    env.register("clkSig", clkSig, Some(Direction.Input))
+    env.register("clr", clr, Some(Direction.Input))
+    env.register("ramIn_prog", ramIn.prog, Some(Direction.Input))
+    env.register("ramIn_write", ramIn.write, Some(Direction.Input))
+    env.register("ramIn_addr", ramIn.addr, Some(Direction.Input))
+    env.register("ramIn_data", ramIn.data, Some(Direction.Input))
+    val (hlt, out) = sap1(clkSig, clr, ramIn)
+    env.register("hlt", hlt, Some(Direction.Output))
+    env.register("out", out, Some(Direction.Output))
+    (hlt, out)
+  }
 
   val index = Index(comp)
 
@@ -53,12 +68,35 @@ case class SAP1(prog: List[MemEntry], debug: Boolean = false) {
   private val clkOut = index.ports("sap1.clock.out")
   private val ringOut = index.buses("sap1.sequencer.ringCounter.out")
 
-  /** A live simulation of the SAP1. Asserts the asynchronous clear, awaits the reset state on the wires — the derived
-    * clock low and the ring counter in its initial state — then releases clear and holds one phase bound so the release
-    * propagates everywhere before anything is driven.
+  private val stateTemplate = """
+    |---- clk=%b{sap1.clock.out} hlt=%b{hlt} ----
+    |t: %r{sap1.sequencer.ringCounter.out}
+    |instr: %b{sap1.instr}
+    |con: %b{sap1.sequencer.out_con[0,4]} %b{*[4,8]} %b{*[8,12]}
+    |bus: %b{sap1.bus}
+    |
+    |pc: %b{sap1.progCounter.counter.out}
+    |ir: %b{sap1.instrRegister.register.out} (%u{*})
+    |ar: %b{sap1.accumulator.register.out} (%i{*})
+    |br: %b{sap1.register.out} (%i{*})
+    |mr: %b{sap1.inputAndMar.register.out} (%u{*})
+    |ram: %b{sap1.ram.ram.buffered.xs} / %ins{*}
+    |out: %b{out} (%i{*})
+    |----
+    """.stripMargin
+
+  /** Internal wires the tooling reads, declared as probes so the sim can run in strict mode: everything [[printState]]
+    * formats, plus the derived clock and ring counter the reset handshake and clocking read directly.
+    */
+  private val probes: Set[Port | String] = Formatter.paths(stateTemplate) ++ (clkOut +: ringOut)
+
+  /** A live simulation of the SAP1, in strict mode: host access is limited to the pins and the declared probes. Asserts
+    * the asynchronous clear, awaits the reset state on the wires — the derived clock low and the ring counter in its
+    * initial state — then releases clear and holds one phase bound so the release propagates everywhere before anything
+    * is driven.
     */
   def setup(using ExecutionContext): Future[Sim] = {
-    val sim = RefSim(circuit, conf, pacing = pacing)
+    val sim = RefSim(circuit, conf, pacing = pacing, probes = probes, strict = true)
     sim.start()
     sim.set(clkSig, false)
     sim.set(clr, false)
@@ -78,22 +116,7 @@ case class SAP1(prog: List[MemEntry], debug: Boolean = false) {
       case ("ins", v) => v.sequence.flatMap(Instr.apply).getOrElse("x")
     }
 
-    fmt.print(s"""
-      |---- clk=%b{sap1.clock.out} hlt=%b{sap1.out1} ----
-      |t: %r{sap1.sequencer.ringCounter.out}
-      |instr: %b{sap1.instr}
-      |con: %b{sap1.sequencer.out_con[0,4]} %b{*[4,8]} %b{*[8,12]}
-      |bus: %b{sap1.bus}
-      |
-      |pc: %b{sap1.progCounter.counter.out}
-      |ir: %b{sap1.instrRegister.register.out} (%u{*})
-      |ar: %b{sap1.accumulator.register.out} (%i{*})
-      |br: %b{sap1.register.out} (%i{*})
-      |mr: %b{sap1.inputAndMar.register.out} (%u{*})
-      |ram: %b{sap1.ram.ram.buffered.xs} / %ins{*}
-      |out: %b{sap1.out2} (%i{*})
-      |----
-    """.stripMargin)
+    fmt.print(stateTemplate)
   }
 
   /** Load the program and bit-bang the clock until it halts. Returns a Future of the stopped simulator, still readable

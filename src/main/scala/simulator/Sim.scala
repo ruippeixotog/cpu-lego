@@ -28,8 +28,17 @@ final case class PortUpdate(port: Port, value: Option[Boolean])
   *
   * All methods are safe to call from any thread. Implementations must document their execution model: when the
   * simulation advances, whether it can stop on its own, and what `start`/`stop` mean.
+  *
+  * Observability follows the pins-and-probes contract (see [[Observability]]): [[pins]] are the guaranteed observation,
+  * drive and attach surface on every sim; internal ports declared as probes at construction stay observable for
+  * debugging. In strict mode, `get`/`set`/`watch`/`subscribe` on a port that is neither a pin nor a probe throw
+  * `IllegalArgumentException`; without strict mode any port may be accessed, for debugging. Devices may only attach to
+  * pins in every mode.
   */
 trait Sim {
+
+  /** The pins: the top-level component's named ports, flattened to one pin per bus bit (`name[i]`). */
+  def pins: Vector[Pin]
 
   /** Start the simulation. Throws IllegalStateException if already running.
     */
@@ -91,7 +100,9 @@ trait Sim {
     *
     * The landing instant of a live attach or detach is not deterministic: it depends on wall-clock timing, so parity
     * between engines does not cover which tick a hot-plug lands on. Device callbacks run on the simulation thread and
-    * must not call [[start]] or [[stop]].
+    * must not call [[start]] or [[stop]]. The device may only touch [[pins]]; a device touching a non-pin port during
+    * `onAttach` is not attached and is reported as a device failure fault, since the attach is queued and cannot throw
+    * to the caller.
     *
     * @return
     *   a handle whose `detach` removes the device

@@ -7,8 +7,9 @@ import testkit.*
 
 class DeviceSpec extends BaseSpec {
 
-  private def emptyProcessor: GateProcessor =
-    GateProcessor.setup(Circuit(Nil, Nil), Config.default, Map.empty)
+  /** A processor over an empty circuit whose board pins are `ports`: devices may only attach to pins. */
+  private def emptyProcessor(ports: Port*): GateProcessor =
+    GateProcessor.setup(Circuit(Nil, Nil).withPins(boardPins(ports)), Config.default, Map.empty)
 
   private def recordingDevice(
       onAttachBody: DeviceContext => Unit = _ => (),
@@ -22,12 +23,13 @@ class DeviceSpec extends BaseSpec {
 
     "see initial levels at power-on, before the first runTo" in {
       val seen = ListBuffer.empty[Option[Boolean]]
+      val floating = new Port
       val dev = recordingDevice(ctx => {
         seen += ctx.read(High)
         seen += ctx.read(Low)
-        seen += ctx.read(new Port)
+        seen += ctx.read(floating)
       })
-      emptyProcessor.attach(dev)
+      emptyProcessor(floating).attach(dev)
       seen.toList must beEqualTo(List(Some(true), Some(false), None))
     }
 
@@ -36,7 +38,7 @@ class DeviceSpec extends BaseSpec {
       val p = new Port
       val dev = recordingDevice(ctx => ctx.onChange(p)(seen += ctx.read(p)))
       // Both drives land in one tick: mid-tick the port is true, post-tick it is false.
-      val sim = emptyProcessor.attach(dev).set(p, true).set(p, false).run()
+      val sim = emptyProcessor(p).attach(dev).set(p, true).set(p, false).run()
       seen.toList must beEqualTo(List(Some(false)))
     }
 
@@ -44,7 +46,7 @@ class DeviceSpec extends BaseSpec {
       val seen = ListBuffer.empty[String]
       val a, b = new Port
       val dev = recordingDevice(ctx => ctx.onChange(a, b)(seen += "fired"))
-      val sim = emptyProcessor.attach(dev).set(a, true).set(b, true).run()
+      val sim = emptyProcessor(a, b).attach(dev).set(a, true).set(b, true).run()
       seen.toList must beEqualTo(List("fired"))
     }
 
@@ -52,6 +54,7 @@ class DeviceSpec extends BaseSpec {
       val seen = ListBuffer.empty[Option[Boolean]]
       val in, out, en = new Port
       val circuit = Circuit(List(Switch(in, out, en)), Nil)
+        .withPins(Vector(Pin("en", Some(Direction.Input), en), Pin("out", Some(Direction.Output), out)))
       val dev = recordingDevice(ctx => ctx.onChange(en, out)(seen += ctx.read(out)))
       val settled = GateProcessor.setup(circuit, Config.default, Map.empty).set(in, true).set(en, false).run()
       settled.attach(dev).set(en, true).run()
@@ -66,7 +69,7 @@ class DeviceSpec extends BaseSpec {
         ctx.onRise(p)(seen += "first-rise")
       })
       val second = recordingDevice(ctx => ctx.onChange(p)(seen += "second-change"))
-      val sim = emptyProcessor.attach(first).attach(second).set(p, true).run()
+      val sim = emptyProcessor(p).attach(first).attach(second).set(p, true).run()
       seen.toList must beEqualTo(List("first-change", "first-rise", "second-change"))
     }
 
@@ -78,14 +81,14 @@ class DeviceSpec extends BaseSpec {
         ctx.onFall(p)(seen += "fall")
         ctx.onChange(p)(seen += "change")
       })
-      val sim = emptyProcessor.attach(dev).set(p, true).run().set(p, None).run().set(p, false).run()
+      val sim = emptyProcessor(p).attach(dev).set(p, true).run().set(p, None).run().set(p, false).run()
       seen.toList must beEqualTo(List("rise", "change", "change", "fall", "change"))
     }
 
     "apply a drive exactly its delay later" in {
       val in, out = new Port
       val dev = recordingDevice(ctx => ctx.onRise(in)(ctx.drive(out, Some(true), 3.ns)))
-      val sim = emptyProcessor.attach(dev).set(in, false).runTo(SimTime.Zero).set(in, true).runTo(SimTime.Zero)
+      val sim = emptyProcessor(in, out).attach(dev).set(in, false).runTo(SimTime.Zero).set(in, true).runTo(SimTime.Zero)
       sim.runTo(SimTime.Zero + 2.ns).get(out) must beNone
       sim.runTo(SimTime.Zero + 3.ns).get(out) must beSome(true)
     }
@@ -96,7 +99,7 @@ class DeviceSpec extends BaseSpec {
         ctx.onRise(in)(ctx.drive(out, Some(true), 5.ns))
         ctx.onFall(in)(ctx.drive(out, Some(false), 2.ns))
       })
-      val sim = emptyProcessor
+      val sim = emptyProcessor(in, out)
         .attach(dev)
         .set(in, false)
         .runTo(SimTime.Zero)
@@ -116,7 +119,7 @@ class DeviceSpec extends BaseSpec {
         ctx.onRise(in)(ctx.drive(out, Some(true), 2.ns))
         ctx.onFall(in)(ctx.drive(out, Some(false), 5.ns))
       })
-      val sim = emptyProcessor
+      val sim = emptyProcessor(in, out)
         .attach(dev)
         .set(in, false)
         .runTo(SimTime.Zero)
@@ -134,7 +137,8 @@ class DeviceSpec extends BaseSpec {
         ctx.onRise(in)(ctx.drive(out, Some(true), 1.ns))
         ctx.onFall(in)(ctx.release(out, 2.ns))
       })
-      val sim = emptyProcessor.attach(dev).set(in, false).runTo(SimTime.Zero).set(in, true).runTo(SimTime.Zero + 1.ns)
+      val sim =
+        emptyProcessor(in, out).attach(dev).set(in, false).runTo(SimTime.Zero).set(in, true).runTo(SimTime.Zero + 1.ns)
       sim.get(out) must beSome(true)
       val sim2 = sim.set(in, false).runTo(SimTime.Zero + 1.ns)
       sim2.runTo(SimTime.Zero + 2.ns).get(out) must beSome(true)
@@ -145,7 +149,7 @@ class DeviceSpec extends BaseSpec {
     "reject a non-positive drive delay, recording the failure as a fault" in {
       val p = new Port
       val dev = recordingDevice(ctx => ctx.drive(p, Some(true), 0.ns))
-      val sim = emptyProcessor.attach(dev).runTo(SimTime.Zero + 10.ns)
+      val sim = emptyProcessor(p).attach(dev).runTo(SimTime.Zero + 10.ns)
       sim.get(p) must beNone
       sim.faults must contain(beLike { case Fault.DeviceFailure(_, e) =>
         e must beAnInstanceOf[IllegalArgumentException]
@@ -164,7 +168,7 @@ class DeviceSpec extends BaseSpec {
         }
       )
       val other = recordingDevice(ctx => ctx.onRise(p)(seen += "other"))
-      val sim = emptyProcessor
+      val sim = emptyProcessor(p)
         .attach(dev)
         .attach(other)
         .set(p, true)
@@ -186,7 +190,7 @@ class DeviceSpec extends BaseSpec {
         ctx.onRise(p)(seen += "rise")
         throw new RuntimeException("boom")
       })
-      val sim = emptyProcessor.attach(dev).set(p, true).run()
+      val sim = emptyProcessor(p).attach(dev).set(p, true).run()
       seen.toList must beEqualTo(List("rise"))
       sim.faults must contain(beLike { case Fault.DeviceFailure(_, e) =>
         e.getMessage must beEqualTo("boom")
@@ -199,7 +203,7 @@ class DeviceSpec extends BaseSpec {
         ctx => ctx.onRise(in)(ctx.drive(out, Some(true), 1.ns)),
         () => throw new RuntimeException("boom")
       )
-      val engine = new GateEngine(emptyProcessor)
+      val engine = new GateEngine(emptyProcessor(in, out))
       val handle = engine.attach(dev)
       engine.set(in, Some(true))
       engine.runTo(SimTime.Zero + 1.ns)
@@ -215,6 +219,7 @@ class DeviceSpec extends BaseSpec {
     "report contention between a device and a gate as a fault" in {
       val x, y, gateOut, devicePort, witness = new Port
       val circuit = Circuit(List(NAND(x, y, gateOut)), List((gateOut, devicePort), (gateOut, witness)))
+        .withPins(Vector(Pin("device", Some(Direction.Inout), devicePort)))
       val dev = recordingDevice(ctx => ctx.drive(devicePort, Some(true), 1.ns))
       val sim = GateProcessor
         .setup(circuit, Config.default, Map.empty)
@@ -232,7 +237,11 @@ class DeviceSpec extends BaseSpec {
       val x, y, o = new Port
       val dev = recordingDevice(ctx => ctx.drive(o, Some(true), 1.ns))
       val sim = GateProcessor
-        .setup(Circuit(List(NAND(x, y, o)), Nil), Config.default, Map.empty)
+        .setup(
+          Circuit(List(NAND(x, y, o)), Nil).withPins(Vector(Pin("o", Some(Direction.Inout), o))),
+          Config.default,
+          Map.empty
+        )
         .attach(dev)
         .set(x, true)
         .set(y, true)
@@ -247,7 +256,7 @@ class DeviceSpec extends BaseSpec {
       val p = new Port
       val first = recordingDevice(ctx => ctx.drive(p, Some(true), 1.ns))
       val second = recordingDevice(ctx => ctx.drive(p, Some(false), 1.ns))
-      val sim = emptyProcessor.attach(first).attach(second).runTo(SimTime.Zero + 60.ns)
+      val sim = emptyProcessor(p).attach(first).attach(second).runTo(SimTime.Zero + 60.ns)
       sim.get(p) must beNone
       sim.faults must contain(beLike { case Fault.Contention(_, values) =>
         values.sorted must beEqualTo(List(false, true))
@@ -265,7 +274,7 @@ class DeviceSpec extends BaseSpec {
       val second = Driver(p)
       second.value = false
       first must beEqualTo(second)
-      val sim = emptyProcessor.attach(first).attach(second).runTo(SimTime.Zero + 60.ns)
+      val sim = emptyProcessor(p).attach(first).attach(second).runTo(SimTime.Zero + 60.ns)
       sim.get(p) must beNone
       sim.faults must contain(beLike { case Fault.Contention(_, values) =>
         values.sorted must beEqualTo(List(false, true))
@@ -280,7 +289,7 @@ class DeviceSpec extends BaseSpec {
         ctx => ctx.onRise(in)(ctx.drive(out, Some(true), 1.ns)),
         () => detached += "detached"
       )
-      val engine = new GateEngine(emptyProcessor)
+      val engine = new GateEngine(emptyProcessor(in, out))
       val handle = engine.attach(dev)
       engine.set(in, Some(false))
       engine.runTo(SimTime.Zero)
@@ -297,7 +306,7 @@ class DeviceSpec extends BaseSpec {
     "leave other devices alone when detaching one" in {
       val in, out = new Port
       val dev = recordingDevice(ctx => ctx.onRise(in)(ctx.drive(out, Some(true), 1.ns)))
-      val engine = new GateEngine(emptyProcessor)
+      val engine = new GateEngine(emptyProcessor(in, out))
       engine.attach(dev)
       val otherHandle = engine.attach(recordingDevice())
       engine.set(in, Some(true))
@@ -310,7 +319,7 @@ class DeviceSpec extends BaseSpec {
     "cancel a pending drive on detach" in {
       val in, out = new Port
       val dev = recordingDevice(ctx => ctx.drive(out, Some(true), 5.ns))
-      val engine = new GateEngine(emptyProcessor)
+      val engine = new GateEngine(emptyProcessor(in, out))
       val handle = engine.attach(dev)
       engine.runTo(SimTime.Zero)
       handle.detach()
@@ -321,7 +330,7 @@ class DeviceSpec extends BaseSpec {
     "attach and detach through the Engine adapter" in {
       val in, out = new Port
       val dev = recordingDevice(ctx => ctx.onRise(in)(ctx.drive(out, Some(true), 1.ns)))
-      val engine = new GateEngine(emptyProcessor)
+      val engine = new GateEngine(emptyProcessor(in, out))
       val handle = engine.attach(dev)
       engine.set(in, Some(true))
       engine.runTo(SimTime.Zero + 1.ns)

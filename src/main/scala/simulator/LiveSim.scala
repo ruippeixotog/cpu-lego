@@ -22,8 +22,10 @@ import core.*
   * Threading model:
   *
   *   - The engine is confined to the simulation thread. The `newEngine` factory is invoked once, on the constructing
-  *     thread; every later `Engine` call — drives, `runTo`, `watch`, device attach and detach — happens on the
-  *     simulation thread. Engine implementations need no internal synchronization.
+  *     thread; every later state-changing `Engine` call — drives, `runTo`, `watch`, device attach and detach — happens
+  *     on the simulation thread. The observability surface ([[pins]] and the strict-mode check behind
+  *     [[set]]/[[get]]/[[watch]]/[[subscribe]]) is read on the caller's thread; [[Engine]] requires those queries to be
+  *     pure and safe from any thread. Engine implementations need no other internal synchronization.
   *   - The published state is an `AtomicReference[EngineState]`. After each pacing quantum (and after applying a polled
   *     inbox entry) the simulation thread publishes an immutable snapshot; that volatile write is the happens-before
   *     edge that makes the snapshot safely visible to reader threads. A reader always sees a complete, consistent
@@ -84,8 +86,9 @@ class LiveSim(
     */
   private case class InboxEntry(action: Action, offerNanos: Option[Long])
 
-  // The engine itself, touched only by the simulation thread. Readers never see it: they read the immutable snapshots
-  // published below.
+  // The engine itself. Its state is touched only by the simulation thread; host threads read only its observability
+  // surface (pins/checkObservable), which Engine requires to be pure and thread-safe. Readers never see engine
+  // state: they read the immutable snapshots published below.
   private val engine: Engine = newEngine()
   private val published = new AtomicReference[EngineState](engine.snapshot)
   private val inbox = new LinkedBlockingQueue[InboxEntry]()
@@ -163,26 +166,38 @@ class LiveSim(
 
   def isRunning: Boolean = running.get()
 
+  def pins: Vector[Pin] = engine.pins
+
   // --- drives: callable from any thread ---
 
   /** Drive the port; the drive is queued with its offer time and applied by the simulation thread at the corresponding
     * simulated instant when the inbox is next drained.
     */
-  def set(port: Port, value: Option[Boolean]): Unit =
+  def set(port: Port, value: Option[Boolean]): Unit = {
+    engine.checkObservable(port)
     inbox.offer(InboxEntry(_.set(port, value), Some(nanoTime())))
+  }
 
   /** Drive every port of the bus. All drives share one offer time and are applied together by the simulation thread at
     * the corresponding simulated instant when the inbox is next drained.
     */
-  def set(bus: Ports, values: Seq[Boolean]): Unit =
+  def set(bus: Ports, values: Seq[Boolean]): Unit = {
+    bus.foreach(engine.checkObservable)
     inbox.offer(InboxEntry(_.set(bus, values), Some(nanoTime())))
+  }
 
   // --- reads ---
 
   /** The port's effective value in the last published state. */
-  def get(port: Port): Option[Boolean] = published.get().get(port)
+  def get(port: Port): Option[Boolean] = {
+    engine.checkObservable(port)
+    published.get().get(port)
+  }
 
-  def get(bus: Ports): Vector[Option[Boolean]] = published.get().get(bus)
+  def get(bus: Ports): Vector[Option[Boolean]] = {
+    bus.foreach(engine.checkObservable)
+    published.get().get(bus)
+  }
 
   // --- observation ---
 
@@ -191,6 +206,7 @@ class LiveSim(
     * drive inputs with [[set]]/[[unset]], but must not call [[start]] or [[stop]], which control the run loop.
     */
   def watch(port: Port)(callback: PortUpdate => Unit): AutoCloseable = {
+    engine.checkObservable(port)
     // Register before requesting observation: the install action (and its catch-up) runs after the request is
     // offered, so a notification can never be dispatched before the new subscriber is present to receive it.
     val sub = new CallbackSubscriber(callback)
@@ -203,6 +219,7 @@ class LiveSim(
     * the returned subscription from any thread.
     */
   def subscribe(port: Port): PollSubscription = {
+    engine.checkObservable(port)
     // Register before requesting observation: see watch.
     val queue = new LinkedBlockingQueue[PortUpdate]()
     val sub = new PollSubscriber(queue)
@@ -220,22 +237,33 @@ class LiveSim(
     handle
   }
 
-  /** A [[DeviceHandle]] holding the engine handle its queued attach created. */
+  /** A [[DeviceHandle]] holding the engine handle its queued attach created, if any. */
   private final class LiveDeviceHandle extends DeviceHandle {
     private val detached = new AtomicBoolean(false)
 
-    /** The engine's handle, set on the simulation thread when the attach entry applies. The detach entry is queued
-      * after the attach entry, so it is set by the time detach applies, on the same thread.
+    /** The engine's handle, set on the simulation thread when the attach entry applies; `None` until then, and after a
+      * rejected attach, whose detach is a no-op. The detach entry is queued after the attach entry, so it reads this
+      * after the attach applied, on the same thread.
       */
-    private var engineHandle: DeviceHandle = null
+    private var engineHandle: Option[DeviceHandle] = None
 
-    /** Apply the attach on the simulation thread, keeping the engine's handle for the detach entry. */
+    /** Apply the attach on the simulation thread, keeping the engine's handle for the detach entry. A device touching a
+      * non-pin port during `onAttach` is rejected by the engine with a pin violation; the attach was queued, so the
+      * rejection is reported as a device failure fault instead of thrown to the caller, and the device is not attached.
+      */
     def attachTo(engine: Engine, device: Device): Unit =
-      engineHandle = engine.attach(device)
+      try engineHandle = Some(engine.attach(device))
+      catch {
+        case e: PinViolation =>
+          // Faults the engine recorded before this rejection are delivered first, so subscribers see recording order
+          // and `failure` completes with the first halting fault.
+          pollEngineFaults()
+          reportFaults(Seq(Fault.DeviceFailure(device.toString, e)))
+      }
 
     def detach(): Unit =
       if (detached.compareAndSet(false, true))
-        inbox.offer(InboxEntry(_ => engineHandle.detach(), Some(nanoTime())))
+        inbox.offer(InboxEntry(_ => engineHandle.foreach(_.detach()), Some(nanoTime())))
   }
 
   /** Subscribe to structured faults reported by the simulation engine. Callbacks run sequentially on the notifier
@@ -375,19 +403,24 @@ class LiveSim(
     }
   }
 
-  /** Forward newly recorded engine faults to [[faults]] subscribers, in recording order. With [[FaultPolicy.Halt]] (the
-    * default) the first fault also stops the simulation loop and completes [[failure]]. Runs on the simulation thread,
-    * after the engine has advanced.
+  /** Forward newly recorded engine faults to [[faults]] subscribers, in recording order. Runs on the simulation thread.
     */
   private def pollEngineFaults(): Unit = {
     val fresh = engine.faults.drop(engineFaultsSeen)
     if (fresh.nonEmpty) {
       engineFaultsSeen += fresh.size
-      fresh.foreach(dispatchFault)
-      if (onFault == FaultPolicy.Halt) {
-        failurePromise.trySuccess(fresh.head)
-        running.set(false)
-      }
+      reportFaults(fresh)
+    }
+  }
+
+  /** Deliver faults to [[faults]] subscribers in the order given and apply the halt policy: with [[FaultPolicy.Halt]]
+    * (the default) the first fault stops the simulation loop and completes [[failure]]. Runs on the simulation thread.
+    */
+  private def reportFaults(faults: Seq[Fault]): Unit = {
+    faults.foreach(dispatchFault)
+    if (onFault == FaultPolicy.Halt) {
+      failurePromise.trySuccess(faults.head)
+      running.set(false)
     }
   }
 
