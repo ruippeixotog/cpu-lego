@@ -152,17 +152,13 @@ final case class Pacing private (ticksPerWallSecond: Long) {
   /** Speed relative to real time: 1.0 is real time. */
   def speed: Double = ticksPerWallSecond.toDouble / TimeBase.TicksPerSecond.toDouble
 
-  /** Wall time this pacing takes to cover `d`, rounded up and saturating. `d` is never negative here: it is a
-    * difference of instants in order.
-    */
+  /** Wall time this pacing takes to cover a non-negative `d`, rounded up and saturating. */
   def wallTime(d: SimDuration): FiniteDuration = {
     val nanos = (BigInt(SimDuration.ticks(d)) * Pacing.NanosPerSecond + ticksPerWallSecond - 1) / ticksPerWallSecond
     FiniteDuration(Pacing.saturate(nanos), NANOSECONDS)
   }
 
-  /** Simulated time covered in `w` of wall time, rounded down and saturating. A negative `w` (an offer stamped before
-    * the anchor) rounds toward zero; the drive then applies at the current instant either way.
-    */
+  /** Simulated time covered in `w` of wall time, rounded toward zero and saturating. */
   def simTime(w: FiniteDuration): SimDuration =
     SimDuration.fromTicks(Pacing.saturate(BigInt(w.toNanos) * ticksPerWallSecond / Pacing.NanosPerSecond))
 }
