@@ -17,9 +17,27 @@ trait EngineState {
 
 /** A deterministic, single-threaded discrete-event simulation engine.
   *
-  * Not thread-safe: an engine must be driven from one thread at a time.
+  * Not thread-safe: an engine must be driven from one thread at a time. The observability surface is the exception:
+  * [[pins]] and [[checkObservable]] are fixed at construction and must be pure queries, safe to call from any thread
+  * while another thread drives the engine.
+  *
+  * Observability follows the pins-and-probes contract (see [[Observability]]): [[pins]] are the guaranteed observation,
+  * drive and attach surface on every engine; internal ports declared as probes at construction stay observable for
+  * debugging. In strict mode, `get`/`set`/`watch` on a port that is neither a pin nor a probe throw
+  * `IllegalArgumentException`; without strict mode any port may be accessed, for debugging. Devices may only attach to
+  * pins in every mode — a device touching a non-pin port during `onAttach` is rejected with [[PinViolation]], so a
+  * queued attach can tell the rejection apart from other device failures.
   */
 trait Engine {
+
+  /** The pins: the top-level component's named ports, flattened to one pin per bus bit (`name[i]`). */
+  def pins: Vector[Pin]
+
+  /** Reject host access to a non-pin, non-probe port in strict mode with `IllegalArgumentException`; a no-op otherwise.
+    * Access is judged by net, not by port identity (see [[Observability]]): a port wired to a pin's or probe's net is
+    * accessible, and the [[High]]/[[Low]] constant ports always are.
+    */
+  def checkObservable(port: Port): Unit
 
   /** Drive the port to `value`; `None` releases it. */
   def set(port: Port, value: Option[Boolean]): Unit
@@ -54,6 +72,8 @@ trait Engine {
     */
   def watch(port: Port)(callback: Option[Boolean] => Unit): Unit
 
-  /** Attach a [[Device]] at the current simulated instant. */
+  /** Attach a [[Device]] at the current simulated instant. The device may only touch pins; touching a non-pin port
+    * during `onAttach` rejects the attach with [[PinViolation]].
+    */
   def attach(device: Device): DeviceHandle
 }

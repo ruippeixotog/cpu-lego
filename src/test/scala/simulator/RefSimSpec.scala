@@ -22,6 +22,8 @@ class RefSimSpec extends BaseSpec {
     private val callbacks = TrieMap.empty[Port, List[PortUpdate => Unit]]
     @volatile private var running = false
 
+    def pins: Vector[Pin] = Vector.empty
+
     def start(): Unit = running = true
     def stop(): Unit = running = false
     def isRunning: Boolean = running
@@ -58,6 +60,10 @@ class RefSimSpec extends BaseSpec {
     val in1, in2, out = newPort()
     (in1, in2, out, Circuit(List(NAND(in1, in2, out)), Nil))
   }
+
+  /** An empty circuit whose board pins are `ports`: devices may only attach to pins. */
+  private def emptyCircuit(ports: Port*): Circuit =
+    Circuit(Nil, Nil).withPins(boardPins(ports))
 
   private def clockCircuit(halfPeriod: SimDuration): (Port, Circuit) = {
     val clk = newPort()
@@ -335,7 +341,7 @@ class RefSimSpec extends BaseSpec {
 
     "attach a device before start, seeing power-on levels" in {
       val in, out = newPort()
-      val sim = RefSim(Circuit(Nil, Nil))
+      val sim = RefSim(emptyCircuit(in, out))
       val seen = new ConcurrentLinkedQueue[String]()
       val dev = new Device {
         def onAttach(ctx: DeviceContext): Unit = {
@@ -361,7 +367,7 @@ class RefSimSpec extends BaseSpec {
 
     "attach a device while running, reacting only afterwards" in {
       val in, out = newPort()
-      val sim = RefSim(Circuit(Nil, Nil))
+      val sim = RefSim(emptyCircuit(in, out))
       val seen = new ConcurrentLinkedQueue[String]()
       val dev = new Device {
         def onAttach(ctx: DeviceContext): Unit = {
@@ -394,7 +400,7 @@ class RefSimSpec extends BaseSpec {
 
     "detach a device while running, releasing its driven bus" in {
       val bus = newPort()
-      val sim = RefSim(Circuit(Nil, Nil))
+      val sim = RefSim(emptyCircuit(bus))
       val detached = new AtomicInteger(0)
       val dev = new Device {
         def onAttach(ctx: DeviceContext): Unit = ctx.drive(bus, Some(true))
@@ -420,7 +426,7 @@ class RefSimSpec extends BaseSpec {
 
     "re-attach the same device instance after detach" in {
       val out = newPort()
-      val sim = RefSim(Circuit(Nil, Nil))
+      val sim = RefSim(emptyCircuit(out))
       val attached = new AtomicInteger(0)
       val detached = new AtomicInteger(0)
       val dev = new Device {
@@ -456,7 +462,7 @@ class RefSimSpec extends BaseSpec {
 
     "not mint detach authority when attaching an already-attached device" in {
       val out = newPort()
-      val sim = RefSim(Circuit(Nil, Nil))
+      val sim = RefSim(emptyCircuit(out))
       val attached = new AtomicInteger(0)
       val detached = new AtomicInteger(0)
       val dev = new Device {
@@ -498,7 +504,7 @@ class RefSimSpec extends BaseSpec {
 
     "detach a device after stop" in {
       val out = newPort()
-      val sim = RefSim(Circuit(Nil, Nil))
+      val sim = RefSim(emptyCircuit(out))
       val detached = new AtomicInteger(0)
       val dev = new Device {
         def onAttach(ctx: DeviceContext): Unit = ctx.drive(out, Some(true))
@@ -523,7 +529,7 @@ class RefSimSpec extends BaseSpec {
 
     "report a throwing device callback as a fault and keep the device attached" in {
       val in, out = newPort()
-      val sim = RefSim(Circuit(Nil, Nil), onFault = FaultPolicy.Continue)
+      val sim = RefSim(emptyCircuit(in, out), onFault = FaultPolicy.Continue)
       val received = new ConcurrentLinkedQueue[Fault]()
       val closable = sim.faults { f =>
         received.add(f); ()
@@ -559,7 +565,7 @@ class RefSimSpec extends BaseSpec {
 
     "reject stop from a device callback" in {
       val in = newPort()
-      val sim = RefSim(Circuit(Nil, Nil), onFault = FaultPolicy.Continue)
+      val sim = RefSim(emptyCircuit(in), onFault = FaultPolicy.Continue)
       val received = new ConcurrentLinkedQueue[Fault]()
       val closable = sim.faults { f =>
         received.add(f); ()

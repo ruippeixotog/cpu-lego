@@ -24,9 +24,21 @@ object GateProcessor {
     * @param portNames
     *   hierarchical port names used in fault reports; ports missing from the map fall back to an identity-based
     *   placeholder
+    * @param probes
+    *   internal ports to keep observable, by port or hierarchical name (a bus name declares every bit)
+    * @param strict
+    *   reject host access to non-pin, non-probe ports; without it any port may be accessed, for debugging. Devices may
+    *   only attach to pins either way
     */
-  def setup(c: Circuit, conf: Config, portNames: Map[Port, String]): GateProcessor = {
-    val p = GateProcessor(c, conf, portNames = portNames).set(High, true).set(Low, false)
+  def setup(
+      c: Circuit,
+      conf: Config,
+      portNames: Map[Port, String],
+      probes: Set[Port | String] = Set.empty[Port | String],
+      strict: Boolean = false
+  ): GateProcessor = {
+    val observability = Observability(c, probes, strict)
+    val p = GateProcessor(c, conf, portNames = portNames, observability = observability).set(High, true).set(Low, false)
     import p.conf._
 
     c.components.foldLeft(p) {
@@ -40,7 +52,8 @@ object GateProcessor {
         }
 
       case (p, Clock(halfPeriod, out, initialLevel)) =>
-        p.set(out, initialLevel).watch(out)(_.toggleAfter(halfPeriod, out))
+        p.setUnchecked(out, Some(initialLevel))
+          .watchUnchecked(out)(s => s.setAfterUnchecked(halfPeriod, out, s.getUnchecked(out).map(!_)))
 
       case (p, Switch(in, out, enable)) =>
         binaryOp(p, enable, in, out, SimDuration.Zero) {
@@ -55,12 +68,14 @@ object GateProcessor {
   ): GateProcessor = {
 
     def propagate(s: GateProcessor): GateProcessor =
-      s.setAfter(delay, out, f(s.get(port1), s.get(port2)))
+      s.setAfterUnchecked(delay, out, f(s.getUnchecked(port1), s.getUnchecked(port2)))
 
-    p.watch(port1)(propagate).watch(port2)(propagate)
+    p.watchUnchecked(port1)(propagate).watchUnchecked(port2)(propagate)
   }
 
-  inline def setup(root: Component, extraWires: List[(Port, Port)] = Nil): GateProcessor = {
+  inline def setup(root: Component): GateProcessor = setup(root, Nil)
+
+  inline def setup(root: Component, extraWires: List[(Port, Port)]): GateProcessor = {
     val portNames = Index(root).ports.map { case (name, port) => port -> name }.toMap
     setup(Circuit(root, extraWires), Config.default, portNames)
   }
@@ -79,6 +94,8 @@ object GateProcessor {
   *
   * It is deliberately not a [[Sim]]: a Sim is a live, running simulation that peripherals interact with concurrently,
   * while a GateProcessor is a pure value that tests and simulators drive explicitly.
+  *
+  * Enforces the pins-and-probes contract; see [[Observability]].
   */
 final case class GateProcessor(
     c: Circuit,
@@ -89,6 +106,8 @@ final case class GateProcessor(
     private val portObservers: Map[Port, List[GateProcessor => GateProcessor]] = Map().withDefaultValue(Nil),
     private val groupValues: Map[PortGroup, Option[Boolean]] = Map().withDefaultValue(None),
     private val portNames: Map[Port, String] = Map.empty,
+    /** The pins-and-probes contract this processor enforces. */
+    val observability: Observability,
     /** Faults recorded while processing events, in recording order: contention, non-convergence, device failures.
       * Recorded instead of printed or thrown, so callers observe them explicitly.
       */
@@ -108,7 +127,18 @@ final case class GateProcessor(
   /** The current simulated instant. */
   inline def now: SimTime = t
 
+  /** The circuit's pins: the guaranteed observation, drive and attach surface. */
+  def pins: Vector[Pin] = observability.pins
+
   def get(port: Port): Option[Boolean] = {
+    observability.checkObservable(port)
+    getUnchecked(port)
+  }
+
+  /** The port's effective value, without the strict-mode observability check: the engine's own machinery and device
+    * contexts (which check pin access themselves) read through here.
+    */
+  private[simulator] def getUnchecked(port: Port): Option[Boolean] = {
     // A port with drivers of its own reads them (agreeing: that value; disagreeing: None); only an undriven port
     // reads its wire group.
     val drives = deviceDrives.getOrElse(port, Map.empty)
@@ -124,7 +154,13 @@ final case class GateProcessor(
   inline def isLow(port: Port): Boolean = get(port) == Some(false)
   inline def isHigh(port: Port): Boolean = get(port) == Some(true)
 
-  def set(port: Port, newValue: Option[Boolean]): GateProcessor =
+  def set(port: Port, newValue: Option[Boolean]): GateProcessor = {
+    observability.checkObservable(port)
+    setUnchecked(port, newValue)
+  }
+
+  /** Drive the port without the strict-mode observability check, for the engine's own machinery. */
+  private[simulator] def setUnchecked(port: Port, newValue: Option[Boolean]): GateProcessor =
     schedule(SimDuration.Zero, PortChange(port, newValue))
 
   inline def set(port: Port, newValue: Boolean): GateProcessor = set(port, Some(newValue))
@@ -134,7 +170,13 @@ final case class GateProcessor(
   def set(bus: Ports, newValue: Seq[Boolean]): GateProcessor =
     bus.zip(newValue).foldLeft(this) { case (sim1, (p, v)) => sim1.set(p, v) }
 
-  def setAfter(after: SimDuration, port: Port, newValue: Option[Boolean]): GateProcessor =
+  def setAfter(after: SimDuration, port: Port, newValue: Option[Boolean]): GateProcessor = {
+    observability.checkObservable(port)
+    setAfterUnchecked(after, port, newValue)
+  }
+
+  /** Schedule a drive without the strict-mode observability check, for the engine's own machinery. */
+  private[simulator] def setAfterUnchecked(after: SimDuration, port: Port, newValue: Option[Boolean]): GateProcessor =
     schedule(after, PortChange(port, newValue))
 
   inline def setAfter(after: SimDuration, port: Port, newValue: Boolean): GateProcessor =
@@ -142,7 +184,13 @@ final case class GateProcessor(
   inline def unsetAfter(after: SimDuration, port: Port): GateProcessor = setAfter(after, port, None)
   inline def toggleAfter(after: SimDuration, port: Port): GateProcessor = setAfter(after, port, get(port).map(!_))
 
-  def watch(port: Port)(callback: GateProcessor => GateProcessor): GateProcessor =
+  def watch(port: Port)(callback: GateProcessor => GateProcessor): GateProcessor = {
+    observability.checkObservable(port)
+    watchUnchecked(port)(callback)
+  }
+
+  /** Watch without the strict-mode observability check, for the engine's own machinery. */
+  private[simulator] def watchUnchecked(port: Port)(callback: GateProcessor => GateProcessor): GateProcessor =
     copy(portObservers = portObservers + ((port, callback :: portObservers.getOrElse(port, Nil))))
 
   /** Process every event batch with timestamp <= `deadline`, in timestamp order. Batches with timestamp > `deadline`
@@ -217,7 +265,9 @@ final case class GateProcessor(
 
   /** Attach a device: settle the simulation to the current instant so `onAttach` sees the current levels, then run
     * `onAttach` at the current instant. Attaching an already-attached device is a no-op. A throwing `onAttach` is
-    * recorded as a [[Fault.DeviceFailure]] fault; the device stays attached.
+    * recorded as a [[Fault.DeviceFailure]] fault; the device stays attached. The exception is a device touching a
+    * non-pin port during `onAttach`: the attach is rejected, the device is not attached, and the
+    * `IllegalArgumentException` reaches the caller.
     */
   def attach(device: Device): GateProcessor = attachNew(device)._1
 
@@ -231,6 +281,8 @@ final case class GateProcessor(
       ctx.current = withDevice
       try device.onAttach(ctx)
       catch {
+        // A pin violation rejects the attach outright: the device is not attached and the caller sees the throw.
+        case e: PinViolation => throw e
         case NonFatal(e) =>
           ctx.current = ctx.current.copy(faults = ctx.current.faults :+ Fault.DeviceFailure(device.toString, e))
       }
@@ -410,18 +462,18 @@ private[simulator] sealed trait DeviceRegistration {
 
 private[simulator] final case class OnRiseRegistration(port: Port, f: () => Unit) extends DeviceRegistration {
   def fires(before: GateProcessor, after: GateProcessor): Boolean =
-    before.get(port) != Some(true) && after.get(port) == Some(true)
+    before.getUnchecked(port) != Some(true) && after.getUnchecked(port) == Some(true)
 }
 
 private[simulator] final case class OnFallRegistration(port: Port, f: () => Unit) extends DeviceRegistration {
   def fires(before: GateProcessor, after: GateProcessor): Boolean =
-    before.get(port) != Some(false) && after.get(port) == Some(false)
+    before.getUnchecked(port) != Some(false) && after.getUnchecked(port) == Some(false)
 }
 
 private[simulator] final case class OnChangeRegistration(ports: Vector[Port], f: () => Unit)
     extends DeviceRegistration {
   def fires(before: GateProcessor, after: GateProcessor): Boolean =
-    ports.exists(p => before.get(p) != after.get(p))
+    ports.exists(p => before.getUnchecked(p) != after.getUnchecked(p))
 }
 
 /** The [[DeviceContext]] implementation: a thin facade over the processor the engine is currently threading through a
@@ -432,18 +484,28 @@ private[simulator] final class DeviceContextImpl(val device: Device) extends Dev
   private[simulator] var current: GateProcessor = uninitialized
   private[simulator] var registrations: Vector[DeviceRegistration] = Vector.empty
 
-  def onRise(port: Port)(f: => Unit): Unit =
+  def onRise(port: Port)(f: => Unit): Unit = {
+    current.observability.checkDevicePin(port)
     registrations :+= OnRiseRegistration(port, () => f)
+  }
 
-  def onFall(port: Port)(f: => Unit): Unit =
+  def onFall(port: Port)(f: => Unit): Unit = {
+    current.observability.checkDevicePin(port)
     registrations :+= OnFallRegistration(port, () => f)
+  }
 
-  def onChange(ports: Port*)(f: => Unit): Unit =
+  def onChange(ports: Port*)(f: => Unit): Unit = {
+    ports.foreach(current.observability.checkDevicePin)
     registrations :+= OnChangeRegistration(ports.toVector, () => f)
+  }
 
-  def read(port: Port): Option[Boolean] = current.get(port)
+  def read(port: Port): Option[Boolean] = {
+    current.observability.checkDevicePin(port)
+    current.getUnchecked(port)
+  }
 
   def drive(port: Port, value: Option[Boolean], delay: SimDuration = SimDuration.Tick): Unit = {
+    current.observability.checkDevicePin(port)
     require(delay > SimDuration.Zero, "delay must be positive")
     current = current.driveDevice(this, port, value, delay)
   }

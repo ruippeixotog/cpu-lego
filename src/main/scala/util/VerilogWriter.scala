@@ -3,7 +3,7 @@ package util
 import scala.collection.mutable
 
 import core.*
-import simulator.Netlist
+import simulator.{Netlist, Pin}
 
 /** Structural Verilog export of a flat [[Netlist]], so DSL designs can be checked with external tools: simulated with
   * Verilator or Icarus, or proved equivalent to a behavioural model with yosys on combinational blocks.
@@ -35,8 +35,9 @@ object VerilogWriter {
   /** The Verilog source of `netlist`, as a module named `moduleName`. */
   def write(netlist: Netlist, moduleName: String): String = {
     val pins = netlist.pins
-    val dirs = pins.map(pin => directionOf(netlist, pin))
-    val vectorBitOf = vectorBits(netlist, pins, dirs)
+    val pinNets = pins.map(pin => netlist.netOf(pin.port))
+    val dirs = pins.indices.map(i => directionOf(netlist, pins(i), pinNets(i))).toVector
+    val vectorBitOf = vectorBits(netlist, pins, pinNets, dirs)
     val pinRefs = pins.indices.map { i =>
       vectorBitOf.get(i) match {
         case Some((base, bit)) => s"${escapeName(base)}[$bit]"
@@ -47,7 +48,7 @@ object VerilogWriter {
 
     // The first pin on each net is the one read and driven in the export.
     val primaryPinOf = mutable.Map[Int, Int]()
-    pins.indices.foreach(i => primaryPinOf.getOrElseUpdate(pins(i).net, i))
+    pins.indices.foreach(i => primaryPinOf.getOrElseUpdate(pinNets(i), i))
 
     val usedNames = mutable.Set[String]()
     pins.indices.foreach(i => usedNames += vectorBitOf.get(i).map(_._1).getOrElse(pins(i).name))
@@ -90,15 +91,15 @@ object VerilogWriter {
     // Constant pins are tied to their rail; secondary pins are tied to the primary pin of their net.
     pins.indices.foreach { i =>
       val pin = pins(i)
-      if (isConstantNet(netlist, pin.net))
-        body += s"assign ${pinRefs(i)} = ${refs(pin.net)};"
-      else if (primaryPinOf(pin.net) != i) {
+      if (isConstantNet(netlist, pinNets(i)))
+        body += s"assign ${pinRefs(i)} = ${refs(pinNets(i))};"
+      else if (primaryPinOf(pinNets(i)) != i) {
         dirs(i) match {
           case Direction.Input =>
-            body += s"// ${pin.name} and ${pins(primaryPinOf(pin.net)).name} are one net in the source netlist; " +
+            body += s"// ${pin.name} and ${pins(primaryPinOf(pinNets(i))).name} are one net in the source netlist; " +
               "two input ports cannot be aliased inside a module, so only the latter is connected"
           case _ =>
-            body += s"assign ${pinRefs(i)} = ${pinRefs(primaryPinOf(pin.net))};"
+            body += s"assign ${pinRefs(i)} = ${pinRefs(primaryPinOf(pinNets(i)))};"
         }
       }
     }
@@ -122,15 +123,15 @@ object VerilogWriter {
   private def isDriven(netlist: Netlist, net: Int): Boolean =
     netlist.driversOf(net).exists(ref => Netlist.refKind(ref) != Netlist.ClockKind)
 
-  private def directionOf(netlist: Netlist, pin: Netlist.Pin): Direction =
-    if (isConstantNet(netlist, pin.net)) Direction.Output
+  private def directionOf(netlist: Netlist, pin: Pin, net: Int): Direction =
+    if (isConstantNet(netlist, net)) Direction.Output
     else
       pin.direction match {
         // A pin registered as an input whose net is driven inside the design (e.g. a component driving a shared
         // bus) is bidirectional in the export: assigning to an `input` port is not legal Verilog.
-        case Some(Direction.Input) if isDriven(netlist, pin.net) => Direction.Inout
+        case Some(Direction.Input) if isDriven(netlist, net) => Direction.Inout
         case Some(dir) => dir
-        case None => if (isDriven(netlist, pin.net)) Direction.Output else Direction.Input
+        case None => if (isDriven(netlist, net)) Direction.Output else Direction.Input
       }
 
   private val IndexedName = """(.*)\[(\d+)\]""".r
@@ -147,7 +148,8 @@ object VerilogWriter {
     */
   private def vectorBits(
       netlist: Netlist,
-      pins: Vector[Netlist.Pin],
+      pins: Vector[Pin],
+      pinNets: Vector[Int],
       dirs: Vector[Direction]
   ): Map[Int, (String, Int)] = {
     val byBase = mutable.Map[String, Vector[(Int, Int)]]()
@@ -161,8 +163,8 @@ object VerilogWriter {
       val memberPins = members.map(_._1).toSet
       val ok = members.size >= 2 &&
         members.map(_._2).sorted == (0 until members.size).toVector &&
-        members.map(i => pins(i._1).net).distinct.size == members.size &&
-        members.forall(i => !isConstantNet(netlist, pins(i._1).net)) &&
+        members.map(i => pinNets(i._1)).distinct.size == members.size &&
+        members.forall(i => !isConstantNet(netlist, pinNets(i._1))) &&
         members.map(i => dirs(i._1)).distinct.size == 1 &&
         pins.indices.forall(j => memberPins.contains(j) || pins(j).name != base)
       if (ok) members.foreach { case (i, bit) => result(i) = (base, bit) }
@@ -171,7 +173,7 @@ object VerilogWriter {
   }
 
   private def declarations(
-      pins: Vector[Netlist.Pin],
+      pins: Vector[Pin],
       dirs: Vector[Direction],
       vectorBitOf: Map[Int, (String, Int)]
   ): Vector[String] = {
