@@ -111,6 +111,25 @@ class LiveSimSpec extends BaseSpec {
       } finally sim.stop()
     }
 
+    "never rebase with an unbounded maxCatchUp" in {
+      val fakeNanos = new AtomicLong(0L)
+      val engine = new StubEngine
+      val sim = new LiveSim(
+        () => engine,
+        pacing = Pacing(1.us, per = 1.second),
+        maxCatchUp = FiniteDuration(Long.MaxValue, NANOSECONDS),
+        nanoTime = () => fakeNanos.get()
+      )
+      sim.start()
+      try {
+        Thread.sleep(200) // let the loop iterate: comparing against the bound must not overflow
+        fakeNanos.addAndGet(500000000L)
+        waitFor()(if (engine.now >= SimTime.Zero + 500.ns) Some(()) else None)
+        sim.isRunning must beTrue
+        sim.rebaseCount must beEqualTo(0)
+      } finally sim.stop()
+    }
+
     "report the achieved speed" in {
       val fakeNanos = new AtomicLong(0L)
       val engine = new StubEngine
@@ -145,7 +164,7 @@ class LiveSimSpec extends BaseSpec {
       sim.start()
       try {
         val deadline = System.currentTimeMillis() + 1500
-        var maxLag = scala.concurrent.duration.Duration.Zero
+        var maxLag = Duration.Zero
         while (System.currentTimeMillis() < deadline) {
           if (sim.lag > maxLag) maxLag = sim.lag
           Thread.sleep(10)

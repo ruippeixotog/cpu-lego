@@ -37,10 +37,10 @@ private[bench] final class Sap1Run(sap1: SAP1, engineFactory: Workload.EngineFac
   private val ringOut: Ports = index.buses("sap1.sequencer.ringCounter.out")
   private val resetRing: Vector[Option[Boolean]] = Vector.fill(6)(Some(false)).updated(0, Some(true))
 
-  /** Step budget for any single wait: generous over the phase bound. Hitting it means the driver protocol diverged from
+  /** Step budget for any single wait: a step count, not a duration. Hitting it means the driver protocol diverged from
     * the circuit, which must fail loudly rather than silently benchmark a stuck engine.
     */
-  private val stepBudget: Long = 100 * bound.ticks
+  private val stepBudget = 1_000_000L
 
   reset()
   loadProgram()

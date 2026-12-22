@@ -336,7 +336,7 @@ class LiveSim(
     while (running.get() && generation.get() == gen) {
       val now = nanoTime()
       // one poll quantum of debt is the steady state, so only debt beyond it counts against maxCatchUp
-      if (anchor.lag(now) > maxCatchUp + QuantumMillis.millis) {
+      if (anchor.lag(now) - QuantumMillis.millis > maxCatchUp) {
         anchor.rebase(now)
         rebaseCountValue.incrementAndGet()
       }
@@ -346,7 +346,7 @@ class LiveSim(
       // Lag after advancing to the deadline: ~zero when keeping up, however small maxCatchUp is. The max guards
       // rounding and stamped drives landing past the deadline.
       val lagNow = anchor.lag(nanoTime())
-      lagValue = if (lagNow > Duration.Zero) lagNow else Duration.Zero
+      lagValue = lagNow.max(Duration.Zero)
       // Pacing diagnostics, simulation thread only.
       val dtNanos = now - prevNanos
       val dSim = engine.now - prevAt

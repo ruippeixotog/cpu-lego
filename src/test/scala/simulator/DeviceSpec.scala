@@ -106,7 +106,7 @@ class DeviceSpec extends BaseSpec {
         .runTo(SimTime.Zero)
       sim.runTo(SimTime.Zero + 1.ns).get(out) must beNone
       sim.runTo(SimTime.Zero + 2.ns).get(out) must beSome(false)
-      // The true drive scheduled for tick 5 was cancelled by the false drive scheduled for tick 2.
+      // The true drive scheduled for 5 ns was cancelled by the false drive scheduled for 2 ns.
       sim.runTo(SimTime.Zero + 5.ns).get(out) must beSome(false)
     }
 
@@ -138,11 +138,11 @@ class DeviceSpec extends BaseSpec {
       sim.get(out) must beSome(true)
       val sim2 = sim.set(in, false).runTo(SimTime.Zero + 1.ns)
       sim2.runTo(SimTime.Zero + 2.ns).get(out) must beSome(true)
-      // The release lands at tick 3; the group re-resolves a wire delay later.
+      // The release lands at 3 ns; the group re-resolves a wire delay later.
       sim2.runTo(SimTime.Zero + 4.ns).get(out) must beNone
     }
 
-    "reject a drive delay below 1, recording the failure as a fault" in {
+    "reject a non-positive drive delay, recording the failure as a fault" in {
       val p = new Port
       val dev = recordingDevice(ctx => ctx.drive(p, Some(true), 0.ns))
       val sim = emptyProcessor.attach(dev).runTo(SimTime.Zero + 10.ns)

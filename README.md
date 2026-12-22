@@ -32,8 +32,6 @@ The project is organized into the following packages:
 - `computer`: the classes needed to program and run computers. 
 - `simulator`: the implementation of the digital circuit simulator.
 
-Simulated time is typed: durations are `SimDuration` (`490.ns`, `4.us`), instants are `SimTime`, clock frequencies are `Frequency` (`1.0205.MHz`), and wall-clock durations stay `FiniteDuration`. The time base (1 tick = 1 ns) is defined once, in `core.TimeBase`; the only conversion between simulated and wall-clock time is a `Pacing`, the gear ratio a live simulation runs at (`Pacing.RealTime` is real time).
-
 It makes heavy use of two features introduced by Scala 3:
 
 - [Context functions](https://docs.scala-lang.org/scala3/reference/contextual/context-functions.html): `Spec[A]` is an alias for a context function `BuilderEnv ?=> A` (a function that receives a given instance of a `BuilderEnv` and returns an `A`). This allowed me to hide away the mutable machinery needed to represent a component graph and expose only component blueprints fully focused on composition with zero boilerplate.
@@ -41,6 +39,8 @@ It makes heavy use of two features introduced by Scala 3:
 - [Metaprogramming](https://docs.scala-lang.org/scala3/reference/metaprogramming/index.html): `newSpec` is a macro used throughout component definitions as a way to define the boundaries of a logical component. It doesn't change the behavior of the code it wraps, but it collects information about the function's context (such as its name and name of their arguments) to allow for a better representation of the circuit at runtime (e.g. referencing ports by their name). `newPort` is another example of a macro-powered constructor.
 
 - [Singleton and compile-time integer types](https://docs.scala-lang.org/scala3/reference/metaprogramming/compiletime-ops.html): `Bus[N]` carries its width in its type, so wiring an 8-bit bus into a 4-bit input does not compile. `N` is a literal (`Bus[8]`), a type parameter for width-generic components, or `n.type` for a width passed by value (`counter(n, ...)` returns `Bus[n.type]`). Arithmetic on widths works on constants (`decoder` on a `Bus[4]` returns `Bus[1 << 4]`, i.e. `Bus[16]`), but the compiler can't prove identities over abstract widths such as `N + 1 = 1 + N`; `Bus` has width-preserving combinators (`map`, `zipMap`, `chain`, `zipMapAccum`, `shiftUp`, `rotateUp`, `Bus.tabulate`...) so that components rarely need to do any, and the few that do use the runtime-checked `Bus.sized`. Indexing is checked too: `bus(3)` must be a constant in range, or a `Bus.Index[N]` from `mapWithIndex`, `tabulate` or `indices`, and `bus.get(i)` is the unchecked form for computed indices like `i - 1`. `Bus[Int]` is a bus whose width is only known at runtime, and component asserts still check it. The simulators work on raw `Ports`.
+
+Simulated time is typed: durations are `SimDuration` (`490.ns`, `4.us`), instants are `SimTime`, clock frequencies are `Frequency` (`1.0205.MHz`), and wall-clock durations stay `FiniteDuration`. The time base (1 tick = 1 ns) is defined once, in `core.TimeBase`; the only conversion between simulated and wall-clock time is a `Pacing`, the gear ratio a live simulation runs at (`Pacing.RealTime` is real time).
 
 ## License
 

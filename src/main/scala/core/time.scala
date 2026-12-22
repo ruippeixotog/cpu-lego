@@ -59,7 +59,7 @@ object SimDuration {
       if (d != 0 && d % perMilli == 0) s"${d / perMilli} ms"
       else if (d != 0 && d % perMicro == 0) s"${d / perMicro} us"
       else {
-        val ns = d.toDouble / TimeBase.ticksPer(1_000_000_000L).toDouble
+        val ns = toNanos
         if (ns == ns.toLong.toDouble) s"${ns.toLong} ns" else s"$ns ns"
       }
     }
@@ -123,9 +123,7 @@ object Frequency {
   extension (f: Frequency) {
     def inHz: Double = f
 
-    /** Half the period, rounded to the nearest tick and at least one tick. The only rounding conversion in the time
-      * API.
-      */
+    /** Half the period, rounded to the nearest tick and at least one tick. */
     def halfPeriod: SimDuration =
       math.max(1L, math.round(TimeBase.TicksPerSecond.toDouble / (2 * f)))
 
@@ -149,31 +147,24 @@ extension (n: Int) {
 /** How fast a live simulation runs: simulated time per wall-clock time, as an exact integer ratio of ticks per
   * wall-clock second. The only conversion between simulated and wall-clock time.
   */
-final class Pacing private (val ticksPerWallSecond: Long) {
+final case class Pacing private (ticksPerWallSecond: Long) {
 
   /** Speed relative to real time: 1.0 is real time. */
   def speed: Double = ticksPerWallSecond.toDouble / TimeBase.TicksPerSecond.toDouble
 
-  /** Wall time this pacing takes to cover `d`, rounded up and saturating. */
+  /** Wall time this pacing takes to cover `d`, rounded up and saturating. `d` is never negative here: it is a
+    * difference of instants in order.
+    */
   def wallTime(d: SimDuration): FiniteDuration = {
-    val nanos = Pacing.ceilDiv(BigInt(SimDuration.ticks(d)) * Pacing.NanosPerSecond, BigInt(ticksPerWallSecond))
+    val nanos = (BigInt(SimDuration.ticks(d)) * Pacing.NanosPerSecond + ticksPerWallSecond - 1) / ticksPerWallSecond
     FiniteDuration(Pacing.saturate(nanos), NANOSECONDS)
   }
 
-  /** Simulated time covered in `w` of wall time, rounded down and saturating. */
+  /** Simulated time covered in `w` of wall time, rounded down and saturating. A negative `w` (an offer stamped before
+    * the anchor) rounds toward zero; the drive then applies at the current instant either way.
+    */
   def simTime(w: FiniteDuration): SimDuration =
-    SimDuration.fromTicks(
-      Pacing.saturate(Pacing.floorDiv(BigInt(w.toNanos) * ticksPerWallSecond, BigInt(Pacing.NanosPerSecond)))
-    )
-
-  override def equals(other: Any): Boolean = other match {
-    case that: Pacing => ticksPerWallSecond == that.ticksPerWallSecond
-    case _ => false
-  }
-
-  override def hashCode: Int = ticksPerWallSecond.hashCode
-
-  override def toString: String = s"Pacing($ticksPerWallSecond ticks per wall second)"
+    SimDuration.fromTicks(Pacing.saturate(BigInt(w.toNanos) * ticksPerWallSecond / Pacing.NanosPerSecond))
 }
 
 object Pacing {
@@ -196,18 +187,5 @@ object Pacing {
     new Pacing(ratio.toLong)
   }
 
-  private def ceilDiv(a: BigInt, b: BigInt): BigInt = {
-    val q = a / b
-    if (a % b != 0 && a > 0) q + 1 else q
-  }
-
-  private def floorDiv(a: BigInt, b: BigInt): BigInt = {
-    val q = a / b
-    if (a % b != 0 && a < 0) q - 1 else q
-  }
-
-  private def saturate(n: BigInt): Long =
-    if (n > Long.MaxValue) Long.MaxValue
-    else if (n < Long.MinValue) Long.MinValue
-    else n.toLong
+  private def saturate(n: BigInt): Long = n.min(Long.MaxValue).toLong
 }
