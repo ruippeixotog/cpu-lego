@@ -56,13 +56,13 @@ class CoreSpec extends BaseSpec with SequentialScenarios {
     }
 
     "derive its half-period from a target frequency" in {
-      halfPeriodOf(clock(1.MHz)) must be_==(500.ns)
-      halfPeriodOf(clock(250.MHz)) must be_==(2.ns)
-      halfPeriodOf(clock(1.0205.MHz)) must be_==(490.ns)
+      halfPeriodOf(clockAt(1.MHz)) must be_==(500.ns)
+      halfPeriodOf(clockAt(250.MHz)) must be_==(2.ns)
+      halfPeriodOf(clockAt(1.0205.MHz)) must be_==(490.ns)
     }
 
     "toggle at the derived half-period" in {
-      val (out, comp) = buildComponent { clock(250.MHz) } // half-period 2 ns: High at power-on, Low after 2 ns
+      val (out, comp) = buildComponent { clockAt(250.MHz) } // half-period 2 ns: High at power-on, Low after 2 ns
       val sim = GateProcessor.setupAndRun(comp, Some(SimTime.Zero + 3.ns))
       sim.get(out) must beSome(false)
     }
