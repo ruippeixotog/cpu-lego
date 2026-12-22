@@ -408,4 +408,140 @@ class SyncSpec extends BaseSpec with SequentialScenarios {
       }
     }
   }
+
+  "A regFile" should {
+
+    def addrOf(bus: Ports, sim: GateProcessor): Int =
+      sim.get(bus).sequence.map(_.toInt).getOrElse(0)
+
+    "read combinationally and write synchronously" in {
+      val readAddr = newBus(2)
+      val writeAddr = newBus(2)
+      val writeData = newBus(4)
+      val writeEn = newPort()
+      val (outs, comp) = buildComponent {
+        given ClockDomain = clockDomain(clock(100))
+        regFile(Seq(readAddr), writeAddr, writeData, writeEn)
+      }
+      val out = outs.head
+      val v1 = List(true, false, true, false)
+      val v2 = List(false, true, false, true)
+
+      runPlan(
+        comp,
+        // write v1 to register 1; the read of register 1 shows it only after the edge
+        25 -> { st =>
+          setBus(writeAddr, List(true, false))(
+            setBus(writeData, v1)(setBus(readAddr, List(true, false))(st.set(writeEn, true)))
+          )
+        },
+        50 -> { st => st.get(out) must beEqualTo(Vector.fill(4)(Option.empty[Boolean])) },
+        250 -> { st => st.get(out).sequence must beSome(v1) },
+        // a disabled write to register 1 leaves it alone; reading register 0 is unset
+        275 -> { st => setBus(writeData, v2)(st.set(writeEn, false)) },
+        450 -> { st => st.get(out).sequence must beSome(v1) },
+        475 -> setBus(readAddr, List(false, false)),
+        500 -> { st => st.get(out) must beEqualTo(Vector.fill(4)(Option.empty[Boolean])) },
+        // the read address alone selects: back to register 1 with no clock edge
+        525 -> setBus(readAddr, List(true, false)),
+        550 -> { st => st.get(out).sequence must beSome(v1) }
+      )
+    }
+
+    "behave as a register file" in {
+      forAll(Gen.choose(0, 3), Gen.choose(1, 6)) { (a, w) =>
+        val readAddrs = Vector.fill(2)(newBus(a))
+        val writeAddr = newBus(a)
+        val writeData = newBus(w)
+        val writeEn, clk = newPort()
+        val (outs, comp) = buildComponent {
+          given ClockDomain = clockDomain(clk)
+          regFile(readAddrs, writeAddr, writeData, writeEn)
+        }
+
+        var regs = Vector.fill(1 << a)(Vector.fill(w)(Option.empty[Boolean]))
+        val inputs = readAddrs.flatMap(_.ports) ++ writeAddr.ports ++ writeData.ports
+
+        SequentialScenario(comp)
+          .withPorts(inputs -> false, writeEn -> false, clk -> true)
+          .onStart { _ => regs = Vector.fill(1 << a)(Vector.fill(w)(Option.empty[Boolean])) }
+          .onPosEdge(clk) { sim =>
+            if (sim.isHigh(writeEn))
+              regs = regs.updated(addrOf(writeAddr.ports, sim), sim.get(writeData.ports))
+          }
+          .check { sim =>
+            foreach(readAddrs.zip(outs)) { case (addr, out) =>
+              sim.get(out) must beEqualTo(regs(addrOf(addr.ports, sim)))
+            }
+          }
+          .run()
+      }
+    }
+
+    "write bytes independently when byte enables are given" in {
+      // Both byte enables, or exactly one of them: a half with no byte enable follows `writeEn` alone.
+      def scenario(loGiven: Boolean, hiGiven: Boolean) =
+        forAll(Gen.choose(0, 2)) { a =>
+          val readAddrs = Vector.fill(2)(newBus(a))
+          val writeAddr = newBus(a)
+          val writeData = newBus(16)
+          val writeEn, writeEnLo, writeEnHi, clk = newPort()
+          val (outs, comp) = buildComponent {
+            given ClockDomain = clockDomain(clk)
+            regFile(
+              readAddrs,
+              writeAddr,
+              writeData,
+              writeEn,
+              Option.when(loGiven)(writeEnLo),
+              Option.when(hiGiven)(writeEnHi)
+            )
+          }
+
+          var regs = Vector.fill(1 << a)(Vector.fill(16)(Option.empty[Boolean]))
+          val inputs = readAddrs.flatMap(_.ports) ++ writeAddr.ports ++ writeData.ports
+
+          SequentialScenario(comp)
+            .withPorts(inputs -> false, writeEn -> false, writeEnLo -> false, writeEnHi -> false, clk -> true)
+            .onStart { _ => regs = Vector.fill(1 << a)(Vector.fill(16)(Option.empty[Boolean])) }
+            .onPosEdge(clk) { sim =>
+              if (sim.isHigh(writeEn)) {
+                val i = addrOf(writeAddr.ports, sim)
+                val data = sim.get(writeData.ports)
+                val lo = if (!loGiven || sim.isHigh(writeEnLo)) data.take(8) else regs(i).take(8)
+                val hi = if (!hiGiven || sim.isHigh(writeEnHi)) data.drop(8) else regs(i).drop(8)
+                regs = regs.updated(i, lo ++ hi)
+              }
+            }
+            .check { sim =>
+              foreach(readAddrs.zip(outs)) { case (addr, out) =>
+                sim.get(out) must beEqualTo(regs(addrOf(addr.ports, sim)))
+              }
+            }
+            .run()
+        }
+
+      scenario(true, true) && scenario(true, false) && scenario(false, true)
+    }
+
+    "reject byte enables on a non-16-bit writeData" in {
+      val en = newPort()
+      buildComponent {
+        given ClockDomain = clockDomain(Low)
+        regFile(Seq(newBus(2)), newBus(2), newBus(8), en, writeEnLo = Some(en))
+      } must throwAn[AssertionError]
+    }
+
+    "share one decoder per read port" in {
+      val clk, writeEn = newPort()
+      val (_, comp) = buildComponent {
+        given ClockDomain = clockDomain(clk)
+        regFile(Seq(newBus(4), newBus(4)), newBus(4), newBus(16), writeEn)
+      }
+
+      // 16 registers of 16 bits with 2 read ports. A decoder per read bit
+      // instead of one per read port would add thousands of NANDs.
+      Netlist(comp).stats.nands must beEqualTo(15019)
+    }
+  }
 }
