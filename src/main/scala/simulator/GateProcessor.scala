@@ -22,7 +22,7 @@ object GateProcessor {
   private val SomeTrue: Option[Boolean] = Some(true)
   private val SomeFalse: Option[Boolean] = Some(false)
 
-  /** A bus-level watch registration: notify once per instant in which the bus's packed value or floating mask changes.
+  /** A bus-level watch registration: notify once per instant in which the bus's packed value or undefined mask changes.
     */
   private[simulator] final case class BusWatcher(bus: Ports, callback: BusUpdate => Unit)
 
@@ -181,7 +181,7 @@ final case class GateProcessor(
   def watch(port: Port)(callback: GateProcessor => GateProcessor): GateProcessor =
     copy(portObservers = portObservers + ((port, callback :: portObservers.getOrElse(port, Nil))))
 
-  /** Watch a bus's packed value: `callback` runs once per instant in which the packed value or floating mask changes,
+  /** Watch a bus's packed value: `callback` runs once per instant in which the packed value or undefined mask changes,
     * after every event of the instant and after the device callbacks, carrying the post-instant packed value and mask.
     * An instant whose net change is none does not fire.
     */
@@ -260,14 +260,14 @@ final case class GateProcessor(
     s
   }
 
-  /** Notify bus watchers whose bus's packed value or floating mask changed since `before`, in registration order. */
+  /** Notify bus watchers whose bus's packed value or undefined mask changed since `before`, in registration order. */
   private def notifyBusWatchers(before: GateProcessor): GateProcessor = {
     var i = 0
     while (i < busWatchers.length) {
       val watcher = busWatchers(i)
       val bits = readBits(watcher.bus)
-      val mask = floatingMask(watcher.bus)
-      if (bits != before.readBits(watcher.bus) || mask != before.floatingMask(watcher.bus))
+      val mask = undefinedMask(watcher.bus)
+      if (bits != before.readBits(watcher.bus) || mask != before.undefinedMask(watcher.bus))
         watcher.callback(BusUpdate(watcher.bus, bits, mask))
       i += 1
     }

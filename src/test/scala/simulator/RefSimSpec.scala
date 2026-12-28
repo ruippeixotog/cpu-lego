@@ -44,7 +44,7 @@ class RefSimSpec extends BaseSpec {
     def get(bus: Ports): Vector[Option[Boolean]] = bus.map(get).toVector
 
     def readBits(bus: Ports): Long = PackedBus.readBits(bus, get)
-    def floatingMask(bus: Ports): Long = PackedBus.floatingMask(bus, get)
+    def undefinedMask(bus: Ports): Long = PackedBus.undefinedMask(bus, get)
 
     def watch(port: Port)(callback: PortUpdate => Unit): AutoCloseable = {
       callbacks.update(port, callback :: callbacks.getOrElse(port, Nil))

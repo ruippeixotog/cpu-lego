@@ -35,14 +35,14 @@ class PackedBusSpec extends BaseSpec {
 
   "Packed bus access" should {
 
-    "pack bus(0) as the LSB, with floating bits reading as 0" in {
+    "pack bus(0) as the LSB, with undefined bits reading as 0" in {
       val bus = busOf(8)
       val sim = emptyProcessor.set(bus(0), true).set(bus(2), true).set(bus(7), false).run()
       sim.readBits(bus) must beEqualTo(0x05L)
-      sim.floatingMask(bus) must beEqualTo(0x7aL)
+      sim.undefinedMask(bus) must beEqualTo(0x7aL)
     }
 
-    "round-trip a masked device drive, then read the bits and the floating mask" in {
+    "round-trip a masked device drive, then read the bits and the undefined mask" in {
       val bus = busOf(8)
       val seen = ListBuffer.empty[(Long, Long)]
       val in = new Port
@@ -53,16 +53,16 @@ class PackedBusSpec extends BaseSpec {
       })
       val reader = device(ctx =>
         ctx.onChange(bus*) {
-          seen += ((ctx.readBits(bus), ctx.floatingMask(bus)))
+          seen += ((ctx.readBits(bus), ctx.undefinedMask(bus)))
         }
       )
       val sim = emptyProcessor.attach(reader).attach(driver).runTo(SimTime.Zero + 1.ns)
       sim.readBits(bus) must beEqualTo(0xffL)
-      sim.floatingMask(bus) must beEqualTo(0L)
+      sim.undefinedMask(bus) must beEqualTo(0L)
       // The masked drive lands at 2 ns; the released high bits re-resolve a wire delay later.
       val sim2 = sim.set(in, true).runTo(SimTime.Zero + 3.ns)
       sim2.readBits(bus) must beEqualTo(0x05L)
-      sim2.floatingMask(bus) must beEqualTo(0xf0L)
+      sim2.undefinedMask(bus) must beEqualTo(0xf0L)
       seen.last must beEqualTo((0x05L, 0xf0L))
     }
 
@@ -78,10 +78,10 @@ class PackedBusSpec extends BaseSpec {
       val sim2 = sim.set(in, true).runTo(SimTime.Zero + 1.ns)
       sim2.runTo(SimTime.Zero + 2.ns).readBits(bus) must beEqualTo(0xfL)
       // The release lands at 3 ns; the groups re-resolve a wire delay later.
-      sim2.runTo(SimTime.Zero + 4.ns).floatingMask(bus) must beEqualTo(0xfL)
+      sim2.runTo(SimTime.Zero + 4.ns).undefinedMask(bus) must beEqualTo(0xfL)
     }
 
-    "mix gate and device drivers on one bus, with contention in the floating mask" in {
+    "mix gate and device drivers on one bus, with contention in the undefined mask" in {
       val bus = busOf(4)
       val x, y = new Port
       // The NAND drives bus(3) low; the device drives the low bits and contends on bus(3).
@@ -94,7 +94,7 @@ class PackedBusSpec extends BaseSpec {
         .set(y, true)
         .runTo(SimTime.Zero + 2.ns)
       sim.readBits(bus) must beEqualTo(0x5L)
-      sim.floatingMask(bus) must beEqualTo(0x8L)
+      sim.undefinedMask(bus) must beEqualTo(0x8L)
       sim.get(bus(3)) must beNone
     }
 
@@ -103,20 +103,20 @@ class PackedBusSpec extends BaseSpec {
       val dev = device(ctx => ctx.driveBits(bus, Long.MinValue | 0x5L))
       val sim = emptyProcessor.attach(dev).runTo(SimTime.Zero + 1.ns)
       sim.readBits(bus) must beEqualTo(Long.MinValue | 0x5L)
-      sim.floatingMask(bus) must beEqualTo(0L)
+      sim.undefinedMask(bus) must beEqualTo(0L)
       val engine = new GateEngine(emptyProcessor)
       engine.setBits(bus, -1L)
       engine.runTo(SimTime.Zero)
       engine.readBits(bus) must beEqualTo(-1L)
       engine.releaseBits(bus)
       engine.runTo(SimTime.Zero + 1.ns)
-      engine.floatingMask(bus) must beEqualTo(-1L)
+      engine.undefinedMask(bus) must beEqualTo(-1L)
     }
 
     "reject buses wider than 64 bits on every surface" in {
       val bus = busOf(65)
       emptyProcessor.readBits(bus) must throwA[IllegalArgumentException]
-      emptyProcessor.floatingMask(bus) must throwA[IllegalArgumentException]
+      emptyProcessor.undefinedMask(bus) must throwA[IllegalArgumentException]
       val engine = new GateEngine(emptyProcessor)
       engine.setBits(bus, 0L) must throwA[IllegalArgumentException]
       engine.watch(bus)(_ => ()) must throwA[IllegalArgumentException]
@@ -134,7 +134,7 @@ class PackedBusSpec extends BaseSpec {
       val bus = busOf(4)
       val dev = device(ctx => ctx.driveBits(bus, 0xfL, SimDuration.Zero))
       val sim = emptyProcessor.attach(dev).runTo(SimTime.Zero + 10.ns)
-      sim.floatingMask(bus) must beEqualTo(0xfL)
+      sim.undefinedMask(bus) must beEqualTo(0xfL)
       sim.faults must contain(beLike { case Fault.DeviceFailure(_, e) =>
         e must beAnInstanceOf[IllegalArgumentException]
       })
@@ -149,11 +149,11 @@ class PackedBusSpec extends BaseSpec {
       })
       val sim = emptyProcessor.attach(dev).set(in, true).runTo(SimTime.Zero + 2.ns)
       sim.readBits(bus) must beEqualTo(0L)
-      sim.floatingMask(bus) must beEqualTo(0xeL)
+      sim.undefinedMask(bus) must beEqualTo(0xeL)
       // The remaining bits of the packed drive still land at 5 ns; bit 0 is not overwritten.
       val sim2 = sim.runTo(SimTime.Zero + 5.ns)
       sim2.readBits(bus) must beEqualTo(0xeL)
-      sim2.floatingMask(bus) must beEqualTo(0L)
+      sim2.undefinedMask(bus) must beEqualTo(0L)
     }
 
     "let a packed drive supersede a pending single-pin drive" in {
@@ -165,7 +165,7 @@ class PackedBusSpec extends BaseSpec {
       })
       val sim = emptyProcessor.attach(dev).set(in, true).runTo(SimTime.Zero + 5.ns)
       sim.readBits(bus) must beEqualTo(0x2L)
-      sim.floatingMask(bus) must beEqualTo(0L)
+      sim.undefinedMask(bus) must beEqualTo(0L)
     }
 
     "cancel a pending packed drive on detach" in {
@@ -176,7 +176,7 @@ class PackedBusSpec extends BaseSpec {
       engine.runTo(SimTime.Zero)
       handle.detach()
       engine.runTo(SimTime.Zero + 10.ns)
-      engine.floatingMask(bus) must beEqualTo(0xfL)
+      engine.undefinedMask(bus) must beEqualTo(0xfL)
     }
 
     "set, read and release bits through the Engine and its snapshot" in {
@@ -185,13 +185,13 @@ class PackedBusSpec extends BaseSpec {
       engine.setBits(bus, 0xa5L)
       engine.runTo(SimTime.Zero)
       engine.readBits(bus) must beEqualTo(0xa5L)
-      engine.floatingMask(bus) must beEqualTo(0L)
+      engine.undefinedMask(bus) must beEqualTo(0L)
       engine.snapshot.readBits(bus) must beEqualTo(0xa5L)
-      engine.snapshot.floatingMask(bus) must beEqualTo(0L)
+      engine.snapshot.undefinedMask(bus) must beEqualTo(0L)
       engine.releaseBits(bus)
       engine.runTo(SimTime.Zero + 1.ns)
       engine.readBits(bus) must beEqualTo(0L)
-      engine.floatingMask(bus) must beEqualTo(0xffL)
+      engine.undefinedMask(bus) must beEqualTo(0xffL)
     }
   }
 
@@ -224,7 +224,7 @@ class PackedBusSpec extends BaseSpec {
       seen.toList must beEqualTo(List(BusUpdate(bus, 0xfL, 0L)))
     }
 
-    "report the floating mask as bits float and are driven" in {
+    "report the undefined mask as bits float and are driven" in {
       val bus = busOf(4)
       val engine = new GateEngine(emptyProcessor)
       val seen = ListBuffer.empty[BusUpdate]
@@ -357,7 +357,7 @@ class PackedBusSpec extends BaseSpec {
 
   "Packed device access" should {
 
-    "allocate nothing per readBits/floatingMask call in device code" in {
+    "allocate nothing per readBits/undefinedMask call in device code" in {
       val bean = ManagementFactory.getThreadMXBean.asInstanceOf[ThreadMXBean]
       bean.isThreadAllocatedMemorySupported must beTrue
       bean.setThreadAllocatedMemoryEnabled(true)
@@ -370,14 +370,14 @@ class PackedBusSpec extends BaseSpec {
         ctx.driveBits(bus, 0xbeefL, 0xffffL, SimDuration.Tick)
         ctx.onRise(in) {
           var i = 0
-          while (i < 100000) { checksum += ctx.readBits(bus) + ctx.floatingMask(bus); i += 1 }
+          while (i < 100000) { checksum += ctx.readBits(bus) + ctx.undefinedMask(bus); i += 1 }
           // Best of three measured rounds: a one-off JIT compilation allocation must not count as per-call allocation.
           allocated = Long.MaxValue
           var round = 0
           while (round < 3) {
             val before = bean.getThreadAllocatedBytes(Thread.currentThread().getId)
             i = 0
-            while (i < 100000) { checksum += ctx.readBits(bus) + ctx.floatingMask(bus); i += 1 }
+            while (i < 100000) { checksum += ctx.readBits(bus) + ctx.undefinedMask(bus); i += 1 }
             allocated = math.min(allocated, bean.getThreadAllocatedBytes(Thread.currentThread().getId) - before)
             round += 1
           }

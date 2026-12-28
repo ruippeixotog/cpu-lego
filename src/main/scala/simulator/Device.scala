@@ -53,6 +53,14 @@ trait Device {
   * `Some(false)`. A transition to `None` fires neither edge — only `onChange` sees it — and a transition from `None`
   * counts as an edge into the new level.
   *
+  * Undefined inputs: a pin with no defined value — floating, unknown or contended — reads as `None`, and
+  * [[undefinedMask]] marks the undefined bits of a bus. Neither has a physical counterpart: a real chip's input always
+  * reads as some 0 or 1, so it cannot detect an undefined input. They are visible so that a device can do what a NAND
+  * gate does — let an undefined input make its output undefined — instead of silently computing with a made-up 0. A
+  * device may therefore propagate or report undefined inputs, but must not use them as information: a RAM that drives
+  * nothing while its address is undefined is fine, but a device that concludes a socket is empty because its bus floats
+  * is not, as no circuit could do that.
+  *
   * Drives: a device acts as a driver in the wire group, like a gate output, so multiple disagreeing drivers are
   * contention. `delay` is a simulated duration and must be positive: a drive lands exactly `delay` after the instant it
   * was issued, never sooner. The default, [[SimDuration.Tick]], is the next instant at the time base's resolution, not
@@ -74,8 +82,8 @@ trait DeviceContext {
 
   /** The port's effective value at the current simulated instant.
     *
-    * `None` means the pin is floating, unknown or contended. It is a simulator value with no physical counterpart, so a
-    * device modelling a real chip decides how to treat it, e.g. by ignoring the input or holding its last level.
+    * `None` means the pin has no defined value (floating, unknown or contended): a simulator value with no physical
+    * counterpart, under the undefined-inputs rule above.
     */
   def read(port: Port): Option[Boolean]
 
@@ -86,15 +94,16 @@ trait DeviceContext {
   def release(port: Port, delay: SimDuration = SimDuration.Tick): Unit
 
   /** The bus's effective values packed into a `Long`: `bus(0)` is bit 0 (the LSB), and a bit with no defined value
-    * (floating, unknown or contended) reads as 0. [[floatingMask]] says which bits those are. The bus may be at most 64
-    * bits wide.
+    * (floating, unknown or contended) reads as 0. [[undefinedMask]] says which bits those are. The bus may be at most
+    * 64 bits wide.
     */
   def readBits(bus: Ports): Long = PackedBus.readBits(bus, read)
 
-  /** A mask of the bus bits with no defined value (floating, unknown or contended): `bus(0)` is bit 0. The bus may be
-    * at most 64 bits wide.
+  /** A mask of the bus bits with no defined value (floating, unknown or contended): `bus(0)` is bit 0. Like `None` from
+    * [[read]], a set bit is a simulator value with no physical counterpart, under the undefined-inputs rule above. The
+    * bus may be at most 64 bits wide.
     */
-  def floatingMask(bus: Ports): Long = PackedBus.floatingMask(bus, read)
+  def undefinedMask(bus: Ports): Long = PackedBus.undefinedMask(bus, read)
 
   /** Drive every bit of the bus from `bits` after `delay`: `bus(0)` takes bit 0. Bits of `bits` above the bus width are
     * ignored. The bus may be at most 64 bits wide.

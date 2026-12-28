@@ -12,8 +12,8 @@ import util.Implicits.*
 
 /** A RAM chip as a [[Device]]: a combinational-read memory that answers on the bus after a propagation delay. While
   * `we` is high it writes the data bus into the addressed word; while `ce` is high and `we` is low it drives the
-  * addressed word onto the data bus; otherwise it releases the bus. Words with a floating address or data bit are never
-  * written, and a floating address is never driven.
+  * addressed word onto the data bus; otherwise it releases the bus. Words with an undefined address or data bit are
+  * never written, and an undefined address is never driven.
   */
 class RamDevice(addr: Ports, data: Ports, we: Port, ce: Port) extends Device {
   private val mem = Array.fill(1 << addr.length)(0)
@@ -40,9 +40,9 @@ class RamDevice(addr: Ports, data: Ports, we: Port, ce: Port) extends Device {
       }
     } else ctx.release(data, SimDuration.Tick)
 
-  /** The bus value, bit `i` from bus port `i`, or `None` when any port floats. */
+  /** The bus value, bit `i` from bus port `i`, or `None` when any bit is undefined. */
   private def readWord(ctx: DeviceContext, bus: Ports): Option[Int] =
-    if (ctx.floatingMask(bus) == 0L) Some(ctx.readBits(bus).toInt) else None
+    if (ctx.undefinedMask(bus) == 0L) Some(ctx.readBits(bus).toInt) else None
 }
 
 /** The SAP-1 with its gate-level RAM replaced by exposed RAM-side ports: the address bus, the system bus, and the RAM

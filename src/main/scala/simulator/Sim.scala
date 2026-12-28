@@ -18,18 +18,18 @@ final case class PortUpdate(port: Port, value: Option[Boolean])
 
 /** A change in a bus's packed value, as observed on a live [[Sim]] or an [[Engine]].
   *
-  * One notification per simulated instant per bus, carrying the post-instant packed value and floating mask, even when
+  * One notification per simulated instant per bus, carrying the post-instant packed value and undefined mask, even when
   * several bits change in that instant. `bus(0)` is bit 0; a bit with no defined value (floating, unknown or contended)
-  * reads as 0 in `bits` and is set in `floatingMask`. Deliberately not tick-stamped, like [[PortUpdate]].
+  * reads as 0 in `bits` and is set in `undefinedMask`. Deliberately not tick-stamped, like [[PortUpdate]].
   *
   * @param bus
   *   the bus whose packed value changed
   * @param bits
   *   the bus's new packed value, as read by `readBits`
-  * @param floatingMask
-  *   the bus's new floating mask, as read by `floatingMask`
+  * @param undefinedMask
+  *   the bus's new undefined mask, as read by `undefinedMask`
   */
-final case class BusUpdate(bus: Ports, bits: Long, floatingMask: Long)
+final case class BusUpdate(bus: Ports, bits: Long, undefinedMask: Long)
 
 /** A live simulator: a running simulation that peripherals drive and observe.
   *
@@ -89,15 +89,15 @@ trait Sim {
   def releaseBits(bus: Ports): Unit
 
   /** The bus's effective values in the last published state, packed into a `Long`: `bus(0)` is bit 0, and a bit with no
-    * defined value (floating, unknown or contended) reads as 0. [[floatingMask]] says which bits those are. The bus may
-    * be at most 64 bits wide.
+    * defined value (floating, unknown or contended) reads as 0. [[undefinedMask]] says which bits those are. The bus
+    * may be at most 64 bits wide.
     */
   def readBits(bus: Ports): Long
 
   /** A mask of the bus bits with no defined value in the last published state (floating, unknown or contended):
     * `bus(0)` is bit 0. The bus may be at most 64 bits wide.
     */
-  def floatingMask(bus: Ports): Long
+  def undefinedMask(bus: Ports): Long
 
   /** Run `callback` on every effective-value change of the port. Callbacks run sequentially on a notifier thread, in
     * simulation order. When a callback runs, the published state already reflects the notified change: reading the port
@@ -110,7 +110,7 @@ trait Sim {
     */
   def watch(port: Port)(callback: PortUpdate => Unit): AutoCloseable
 
-  /** Run `callback` once per simulated instant in which the bus's packed value or floating mask changes, carrying the
+  /** Run `callback` once per simulated instant in which the bus's packed value or undefined mask changes, carrying the
     * post-instant packed value and mask — even when several bits change in that instant. The bus's current packed value
     * is reported to every new watcher first, so a watcher starts from a known state. Callbacks run sequentially on a
     * notifier thread, in simulation order; a callback must return quickly and must not throw (exceptions are reported

@@ -198,8 +198,8 @@ class LiveSim(
   /** The bus's packed value in the last published state. */
   override def readBits(bus: Ports): Long = published.get().readBits(bus)
 
-  /** The bus's floating mask in the last published state. */
-  override def floatingMask(bus: Ports): Long = published.get().floatingMask(bus)
+  /** The bus's undefined mask in the last published state. */
+  override def undefinedMask(bus: Ports): Long = published.get().undefinedMask(bus)
 
   // --- observation ---
 
@@ -228,7 +228,7 @@ class LiveSim(
     new PollSubscription(port, queue, () => unsubscribe(port, sub))
   }
 
-  /** Run `callback` once per simulated instant in which the bus's packed value or floating mask changes; the bus's
+  /** Run `callback` once per simulated instant in which the bus's packed value or undefined mask changes; the bus's
     * current packed value is reported to every new watcher first. Callbacks run sequentially on the notifier thread, in
     * simulation order.
     */
@@ -242,7 +242,7 @@ class LiveSim(
       InboxEntry(
         e => {
           if (observedBuses.add(bus)) e.watch(bus)(u => pendingNotifications += u)
-          pendingNotifications += BusJoin(sub, BusUpdate(bus, e.readBits(bus), e.floatingMask(bus)))
+          pendingNotifications += BusJoin(sub, BusUpdate(bus, e.readBits(bus), e.undefinedMask(bus)))
         },
         None
       )

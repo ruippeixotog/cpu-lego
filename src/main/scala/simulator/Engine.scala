@@ -24,8 +24,8 @@ private[simulator] object PackedBus {
     bits
   }
 
-  /** The default floating mask, over a per-port getter: a bit is set where the port has no defined value. */
-  inline def floatingMask(bus: Ports, inline get: Port => Option[Boolean]): Long = {
+  /** The default undefined mask, over a per-port getter: a bit is set where the port has no defined value. */
+  inline def undefinedMask(bus: Ports, inline get: Port => Option[Boolean]): Long = {
     requireWidth(bus)
     var mask = 0L
     var i = 0
@@ -50,14 +50,15 @@ trait EngineState {
   def get(bus: Ports): Vector[Option[Boolean]]
 
   /** The bus's effective values packed into a `Long`: `bus(0)` is bit 0, and a bit with no defined value (floating,
-    * unknown or contended) reads as 0. [[floatingMask]] says which bits those are. The bus may be at most 64 bits wide.
+    * unknown or contended) reads as 0. [[undefinedMask]] says which bits those are. The bus may be at most 64 bits
+    * wide.
     */
   def readBits(bus: Ports): Long = PackedBus.readBits(bus, get)
 
   /** A mask of the bus bits with no defined value (floating, unknown or contended): `bus(0)` is bit 0. The bus may be
     * at most 64 bits wide.
     */
-  def floatingMask(bus: Ports): Long = PackedBus.floatingMask(bus, get)
+  def undefinedMask(bus: Ports): Long = PackedBus.undefinedMask(bus, get)
 }
 
 /** A deterministic, single-threaded discrete-event simulation engine.
@@ -79,14 +80,15 @@ trait Engine {
   def get(bus: Ports): Vector[Option[Boolean]]
 
   /** The bus's effective values packed into a `Long`: `bus(0)` is bit 0, and a bit with no defined value (floating,
-    * unknown or contended) reads as 0. [[floatingMask]] says which bits those are. The bus may be at most 64 bits wide.
+    * unknown or contended) reads as 0. [[undefinedMask]] says which bits those are. The bus may be at most 64 bits
+    * wide.
     */
   def readBits(bus: Ports): Long = PackedBus.readBits(bus, get)
 
   /** A mask of the bus bits with no defined value (floating, unknown or contended): `bus(0)` is bit 0. The bus may be
     * at most 64 bits wide.
     */
-  def floatingMask(bus: Ports): Long = PackedBus.floatingMask(bus, get)
+  def undefinedMask(bus: Ports): Long = PackedBus.undefinedMask(bus, get)
 
   /** Drive every bit of the bus from `bits`: `bus(0)` takes bit 0. Bits of `bits` above the bus width are ignored. All
     * drives are applied together. The bus may be at most 64 bits wide.
@@ -120,7 +122,7 @@ trait Engine {
     */
   def watch(port: Port)(callback: Option[Boolean] => Unit): Unit
 
-  /** Run `callback` once per simulated instant in which the bus's packed value or floating mask changes, carrying the
+  /** Run `callback` once per simulated instant in which the bus's packed value or undefined mask changes, carrying the
     * post-instant packed value and mask — even when several bits change in that instant, and not at all when the
     * instant's net change is none. The callback runs synchronously, on the thread driving the engine; it must not drive
     * the engine or block — use it only to observe. The bus may be at most 64 bits wide.
