@@ -23,14 +23,25 @@ import core.*
   * @param portNames
   *   hierarchical port names used in fault reports; ports missing from the map fall back to an identity-based
   *   placeholder. Build one from a root component with `Index(root).ports.map(_.swap).toMap`.
+  * @param probes
+  *   internal ports to keep observable, by port or hierarchical name (a bus name declares every bit)
+  * @param strict
+  *   reject host access to non-pin, non-probe ports; without it any port may be accessed, for debugging. Devices may
+  *   only attach to pins either way
   */
 final class RefSim(
     circuit: Circuit,
     conf: Config = Config.default,
     pacing: Pacing = Pacing(1.us, per = 1.second),
     onFault: FaultPolicy = FaultPolicy.Halt,
-    portNames: Map[Port, String] = Map.empty
-) extends LiveSim(() => GateEngine(GateProcessor.setup(circuit, conf, portNames)), pacing, onFault)
+    portNames: Map[Port, String] = Map.empty,
+    probes: Set[Port | String] = Set.empty[Port | String],
+    strict: Boolean = false
+) extends LiveSim(
+      () => GateEngine(GateProcessor.setup(circuit, conf, portNames, probes, strict)),
+      pacing,
+      onFault
+    )
 
 object RefSim {
 
@@ -49,13 +60,20 @@ object RefSim {
     * @param portNames
     *   hierarchical port names used in fault reports; ports missing from the map fall back to an identity-based
     *   placeholder. Build one from a root component with `Index(root).ports.map(_.swap).toMap`.
+    * @param probes
+    *   internal ports to keep observable, by port or hierarchical name (a bus name declares every bit)
+    * @param strict
+    *   reject host access to non-pin, non-probe ports; without it any port may be accessed, for debugging. Devices may
+    *   only attach to pins either way
     */
   def apply(
       circuit: Circuit,
       conf: Config = Config.default,
       pacing: Pacing = Pacing(1.us, per = 1.second),
       onFault: FaultPolicy = FaultPolicy.Halt,
-      portNames: Map[Port, String] = Map.empty
+      portNames: Map[Port, String] = Map.empty,
+      probes: Set[Port | String] = Set.empty[Port | String],
+      strict: Boolean = false
   ): RefSim =
-    new RefSim(circuit, conf, pacing, onFault, portNames)
+    new RefSim(circuit, conf, pacing, onFault, portNames, probes, strict)
 }

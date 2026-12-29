@@ -25,6 +25,12 @@ import core.*
   * releases every pin it drives, removes its sensitivities, and then runs `onDetach`. An exception from `onAttach`, a
   * callback, or `onDetach` is recorded as a [[Fault.DeviceFailure]] fault; a device whose `onAttach` or callback throws
   * stays attached.
+  *
+  * Pins only is enforced, in every mode: a context operation on a port that is not a pin (see [[Observability]]) throws
+  * `IllegalArgumentException`. During `onAttach` that rejects the attach — through an [[Engine]] the throw reaches the
+  * caller and the device is not attached; through a [[Sim]] the queued attach reports it as a [[Fault.DeviceFailure]]
+  * instead. In a callback it follows the device-failure rule above: recorded as a fault, the operation rejected, the
+  * device stays attached. Probes do not help a device: they are a host debugging exception, not a device attach point.
   */
 trait Device {
 

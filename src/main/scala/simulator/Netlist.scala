@@ -25,8 +25,8 @@ import core.*
   * readers are NAND inputs and Switch in/enable inputs. The constant nets carry no driver entries.
   *
   * `names` maps every hierarchical port name (`a.b.c`, `bus[i]`, following [[Index]]'s scheme) to its net id; `nameOf`
-  * gives one display name per net. `pins` are the top-level component's `namedPorts` with directions and net ids (buses
-  * expanded to one pin per element).
+  * gives one display name per net. `pins` are the top-level component's `namedPorts` with directions (buses expanded to
+  * one pin per element); a pin's net is `netOf(pin.port)`.
   *
   * All arrays are treated as immutable after construction.
   */
@@ -67,8 +67,8 @@ final class Netlist private (
     val names: Map[String, Int],
     /** Hierarchical names in first-encountered order, for display-name derivation. */
     private val orderedNames: Vector[(String, Int)],
-    /** The top-level component's named ports, with directions and net ids. */
-    val pins: Vector[Netlist.Pin],
+    /** The top-level component's named ports, with directions. */
+    val pins: Vector[Pin],
     /** Summary counts. */
     val stats: Netlist.Stats,
     private val portIds: IdentityHashMap[Port, Integer]
@@ -150,9 +150,6 @@ object Netlist {
 
   /** The index into the kind's struct-of-arrays table of a packed reference. */
   def refIndex(ref: Int): Int = ref & 0x0fffffff
-
-  /** A named pin of the top-level component: hierarchical name, optional direction, dense net id. */
-  case class Pin(name: String, direction: Option[Direction], net: Int)
 
   /** Summary counts over the netlist. */
   case class Stats(
@@ -248,7 +245,7 @@ object Netlist {
     val wireA = new ArrayBuffer[Int]()
     val wireB = new ArrayBuffer[Int]()
     val names = new ArrayBuffer[(Int, String)]()
-    val pins = new ArrayBuffer[(String, Option[Direction], Int)]()
+    val pins = new ArrayBuffer[(String, Option[Direction], Port)]()
 
     def idOf(port: Port): Int = {
       val existing = portIds.get(port)
@@ -297,8 +294,10 @@ object Netlist {
     def addName(port: Port, name: String): Unit =
       names += ((idOf(port), name))
 
-    def addPin(name: String, dir: Option[Direction], port: Port): Unit =
-      pins += ((name, dir, idOf(port)))
+    def addPin(name: String, dir: Option[Direction], port: Port): Unit = {
+      idOf(port) // intern the pin port, so its net is always resolvable
+      pins += ((name, dir, port))
+    }
   }
 
   private def assemble(b: Builder): Netlist = {
@@ -482,7 +481,7 @@ object Netlist {
     val orderedNames = b.names.map { case (portId, name) => (name, netOfPort(portId)) }.toVector
     val names = orderedNames.toMap
 
-    val pins = b.pins.map { case (name, dir, portId) => Pin(name, dir, netOfPort(portId)) }.toVector
+    val pins = b.pins.map { case (name, dir, port) => Pin(name, dir, port) }.toVector
 
     val stats = Stats(
       nands = nNands,

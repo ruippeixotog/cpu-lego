@@ -50,7 +50,8 @@ class Sap1Spec extends BaseSpec {
   }
 
   /** Functional harness for the SAP-1 wiring: program the RAM and toggle the clock to quiescence until the program
-    * halts. Deterministic and fast; the live equivalent is computer.sap1.SAP1.run, the demo.
+    * halts, in strict mode — the harness drives and reads pins only. Deterministic and fast; the live equivalent is
+    * computer.sap1.SAP1.run, the demo.
     */
   private def runFunctional(sap1: SAP1, prog: List[MemEntry]): GateProcessor = {
     def load(sim: GateProcessor, prog: List[MemEntry], addr: Int = 0): GateProcessor =
@@ -81,7 +82,7 @@ class Sap1Spec extends BaseSpec {
 
     var sim = load(
       GateProcessor
-        .setup(sap1.comp)
+        .setup(sap1.circuit, sap1.conf, Map.empty, strict = true)
         .set(sap1.clkSig, false)
         .set(sap1.clr, false)
         .run()

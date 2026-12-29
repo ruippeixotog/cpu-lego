@@ -22,6 +22,9 @@ class LiveSimSpec extends BaseSpec {
 
     def now: SimTime = _now
 
+    def pins: Vector[Pin] = Vector.empty
+    def checkObservable(port: Port): Unit = ()
+
     def runTo(deadline: SimTime): Unit = {
       val stall = stallOnceMs
       if (stall > 0) { stallOnceMs = 0; Thread.sleep(stall) }

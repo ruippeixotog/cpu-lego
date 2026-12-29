@@ -9,6 +9,10 @@ import core.*
   */
 final class GateEngine(private var p: GateProcessor) extends Engine {
 
+  def pins: Vector[Pin] = p.pins
+
+  def checkObservable(port: Port): Unit = p.observability.checkObservable(port)
+
   def set(port: Port, value: Option[Boolean]): Unit = p = p.set(port, value)
 
   def set(bus: Ports, values: Seq[Boolean]): Unit = p = p.set(bus, values)

@@ -10,7 +10,7 @@ import org.scalacheck.{Arbitrary, Gen}
 import org.specs2.ScalaCheck
 import org.specs2.execute.{AsResult, Result}
 import org.specs2.mutable.Specification
-import simulator.GateProcessor
+import simulator.{GateProcessor, Pin}
 import util.Implicits.*
 
 abstract class BaseSpec extends Specification with ScalaCheck {
@@ -26,6 +26,10 @@ abstract class BaseSpec extends Specification with ScalaCheck {
   /** Tests pick widths at runtime: raw vectors become dynamic buses, whose widths are checked by the component asserts.
     */
   given vectorToBus[P <: Port]: Conversion[Vector[P], Bus[Int]] = v => Bus.dynamic(v)
+
+  /** Board pins for a flat circuit, numbering `ports` as `Inout` pins: devices may only attach to pins. */
+  def boardPins(ports: Seq[Port]): Vector[Pin] =
+    ports.zipWithIndex.map { case (port, i) => Pin(s"p$i", Some(Direction.Inout), port) }.toVector
 
   def buildAndRun[A](spec: Spec[A]): (A, GateProcessor) = {
     val (res, comp) = buildComponent(spec)

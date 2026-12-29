@@ -32,12 +32,13 @@ object Fault {
   /** A net did not settle within a convergence bound — for example, a compiled engine failing to settle a net. */
   final case class NonConvergence(nets: List[String]) extends Fault
 
-  /** A device callback threw. The device stays attached.
+  /** A device callback threw, or a queued attach was rejected because the device touched a non-pin port during
+    * `onAttach`. A device whose callback threw stays attached; a rejected attach never attached.
     *
     * @param device
-    *   the device whose callback failed, by its `toString`
+    *   the device that failed, by its `toString`
     * @param throwable
-    *   what the callback threw
+    *   what the callback threw, or the pin violation that rejected the attach
     */
   final case class DeviceFailure(device: String, throwable: Throwable) extends Fault
 }
