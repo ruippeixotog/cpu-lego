@@ -192,3 +192,89 @@ def rom[A <: Int](width: Int, data: Seq[Seq[Boolean]], addr: Bus[A]): Spec[Bus[w
     select.ports.zip(data.map(_(i))).map { (sel, v) => and(sel, if (v) High else Low) }.reduce(or)
   }
 }
+
+/** A sum-of-products term for [[pla]]: a pattern over the inputs, plus the outputs it drives.
+  *
+  * `pattern(i)` is the literal for input `i`: `Some(true)` requires the input high, `Some(false)` requires it low,
+  * `None` is don't-care (the input is left out of the product). `outputs` holds the indices of the outputs this term
+  * drives.
+  */
+case class Term(pattern: Vector[Option[Boolean]], outputs: Set[Int])
+
+/** Sum-of-products PLA: the shape of the 6502's decode ROM.
+  *
+  * Each term is built as an AND over its literals (don't-cares are left out of the product); each output is an OR over
+  * the terms that drive it. The input inverters are built once and shared by all terms, and only for inputs some
+  * driving term inverts; terms driving no output are not built. An output with no terms is tied low.
+  *
+  * The term table is validated: every pattern must be as wide as `inputs`, and every driven output must lie in
+  * `[0, outputs)`.
+  */
+def pla[N <: Int](inputs: Bus[N], terms: Seq[Term], outputs: Int): Spec[Bus[outputs.type]] = newSpec {
+  assert(outputs >= 0, s"PLA output count must be non-negative, got $outputs")
+  terms.foreach { t =>
+    assert(
+      t.pattern.length == inputs.length,
+      s"Term pattern width ${t.pattern.length} does not match input width ${inputs.length}"
+    )
+    t.outputs.foreach { o =>
+      assert(o >= 0 && o < outputs, s"Term drives output $o, outside [0, $outputs)")
+    }
+  }
+
+  val drivingTerms = terms.filter(_.outputs.nonEmpty)
+  val notInputs = Vector.tabulate(inputs.length) { i =>
+    if (drivingTerms.exists(_.pattern(i).contains(false))) Some(not(inputs.get(i))) else None
+  }
+  val termPorts = drivingTerms.map { t =>
+    val literals = t.pattern.zipWithIndex.collect {
+      case (Some(true), i) => inputs.get(i)
+      case (Some(false), i) => notInputs(i).get
+    }
+    if (literals.isEmpty) High else literals.reduce(and)
+  }
+  Bus.tabulate(outputs) { o =>
+    val drivers = termPorts.zip(drivingTerms).collect { case (p, t) if t.outputs.contains(o) => p }
+    if (drivers.isEmpty) Low else drivers.reduce(or)
+  }
+}
+
+/** A ROM like [[rom]], but smaller: constant-zero bits are skipped instead of built (no `and(sel, Low)` gates and
+  * smaller OR trees), and sparse contents are emitted as a [[pla]] instead. Like [[rom]], the address decoder is built
+  * once and shared across all output bits.
+  *
+  * Which structure is smaller is decided by a 2-input-gate heuristic on the number of non-empty words: the folded
+  * decoder spends about `2^(n+1)` ANDs on the address decoder, while a PLA spends about `n-1` ANDs per non-empty word
+  * (one term per word, driving all its 1-bit outputs); the output OR trees cost the same either way, so the non-empty
+  * word count alone picks the winner.
+  *
+  * Same contract as [[rom]]: `data.length` must be `2^addr.length`, and all words must be `width` bits wide. [[rom]]
+  * itself is left untouched for SAP-1.
+  */
+def romFolded[A <: Int](width: Int, data: Seq[Seq[Boolean]], addr: Bus[A]): Spec[Bus[width.type]] = newSpec {
+  assert(data.length == 1 << addr.length, "Data and address bus sizes do not match")
+  assert(data.forall(_.length == width), s"All data words must be $width bits wide")
+
+  val nonEmptyWords = data.count(_.contains(true))
+  val decoderAnds = (data.length << 1) - 2
+  val mintermAnds = nonEmptyWords * (addr.length - 1).max(0)
+  if (mintermAnds <= decoderAnds) {
+    // Sparse contents: one term per non-empty word, as a PLA.
+    val terms = data.zipWithIndex.flatMap { (word, w) =>
+      val outputs = word.zipWithIndex.collect { case (true, b) => b }.toSet
+      if (outputs.isEmpty) None
+      else {
+        val pattern = Vector.tabulate(addr.length)(i => Some(((w >> i) & 1) == 1))
+        Some(Term(pattern, outputs))
+      }
+    }
+    pla(addr, terms, width)
+  } else {
+    // Dense contents: one shared decoder, constant-zero bits skipped.
+    val select = decoder(addr, High)
+    Bus.tabulate(width) { i =>
+      val ones = select.ports.zip(data.map(_(i))).collect { case (sel, true) => sel }
+      if (ones.isEmpty) Low else ones.reduce(or)
+    }
+  }
+}
