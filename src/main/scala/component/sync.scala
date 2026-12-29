@@ -108,3 +108,47 @@ def shiftReg(width: Int, in: Port, en: Port = High, dir: Port = Low)(using
     out ~> qs
     out
   }
+
+/** A multi-port register file: `2^A` registers of `W` bits, one combinational read output per address in `readAddrs`.
+  *
+  * Reads are multiplexers selected by each read address, so a read output follows its address combinationally and shows
+  * the register's current contents — during a write to the same register, the old value until the clock edge captures
+  * the new one. The write is synchronous: on the rising edge of the domain clock, the register selected by `writeAddr`
+  * captures `writeData` when `writeEn` is High, and every other register holds. The write enable is sampled by the
+  * registers, never gating a clock.
+  *
+  * `writeEnLo`/`writeEnHi` are per-byte write enables for 16-bit registers (bits 0–7 and 8–15): a half captures only
+  * when `writeEn`, the address decode and its byte enable are all High. A half with no byte enable follows `writeEn`
+  * alone; giving either byte enable requires `writeData` to be 16 bits wide.
+  *
+  * Like any flip-flop the registers power up unset: write a register before reading a known value from it.
+  *
+  * Timing contract: `writeAddr`, `writeData`, `writeEn` and the byte enables follow the [[reg]] contract.
+  */
+def regFile[W <: Int, A <: Int](
+    readAddrs: Seq[Bus[A]],
+    writeAddr: Bus[A],
+    writeData: Bus[W],
+    writeEn: Port,
+    writeEnLo: Option[Port] = None,
+    writeEnHi: Option[Port] = None
+)(using dom: ClockDomain): Spec[Seq[Bus[W]]] = newSpec {
+  assert(writeAddr.length <= 30, s"regFile address width must be at most 30, got ${writeAddr.length}")
+  assert(
+    writeEnLo.isEmpty && writeEnHi.isEmpty || writeData.length == 16,
+    s"regFile byte enables need a 16-bit writeData, got ${writeData.length} bits"
+  )
+
+  // One decoder for the write side: select i is High exactly when `writeEn` is High and
+  // `writeAddr == i`, which is register i's enable. Each read port likewise shares one decoder across its bits.
+  val regs = decoder(writeAddr, writeEn).ports.map { sel =>
+    if (writeEnLo.isEmpty && writeEnHi.isEmpty) reg(writeData, sel)
+    else {
+      val data = Bus.sized[16](16)(writeData.ports)
+      val lo = reg(data.take(8), writeEnLo.fold(sel)(and(sel, _)))
+      val hi = reg(data.drop(8), writeEnHi.fold(sel)(and(sel, _)))
+      Bus.sized[W](writeData.length)(lo.ports ++ hi.ports)
+    }
+  }
+  readAddrs.map(addr => oneHotMux(regs, decoder(addr, High)))
+}
