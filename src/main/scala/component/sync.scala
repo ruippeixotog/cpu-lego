@@ -52,14 +52,28 @@ private def constBits[N <: Int](width: N, value: Long): Bus[N] =
   * corresponding bit of `resetValue`. For the asynchronous (power-on) reset, pass the domain's `resetSync` as
   * `syncReset`.
   *
-  * Timing contract: `d`, `en` and `syncReset` must be stable around the rising clock edge.
+  * `asyncClear`/`asyncPreset` are active-low asynchronous overrides: `asyncClear` Low forces every bit Low,
+  * `asyncPreset` Low forces every bit High, at any time and regardless of the clock; both Low holds the current value.
+  * They exist for imported designs whose flip-flops have asynchronous set/reset pins; synchronous designs should use
+  * `syncReset` instead (see [[clockDomain]]).
+  *
+  * Timing contract: `d`, `en` and `syncReset` must be stable around the rising clock edge; `asyncClear` and
+  * `asyncPreset` must not rise together out of the both-Low hold, but toggling them in opposite directions at the same
+  * instant — one asserting as the other releases — is safe.
   */
-def reg[N <: Int](d: Bus[N], en: Port = High, syncReset: Port = Low, resetValue: Long = 0)(using
+def reg[N <: Int](
+    d: Bus[N],
+    en: Port = High,
+    syncReset: Port = Low,
+    resetValue: Long = 0,
+    asyncClear: Port = High,
+    asyncPreset: Port = High
+)(using
     dom: ClockDomain
 ): Spec[Bus[N]] = newSpec {
   val qs = newBus(d.length)
   val next = select(syncReset, constBits(d.length, resetValue), select(en, d, qs))
-  val out = next.map(bit => dLatchWithPhases(bit, dom.clkM, dom.clkS)._1)
+  val out = next.map(bit => dLatchWithPhases(bit, dom.clkM, dom.clkS, asyncClear, asyncPreset)._1)
   out ~> qs
   out
 }
