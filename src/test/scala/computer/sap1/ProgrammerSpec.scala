@@ -141,11 +141,9 @@ class ProgrammerSpec extends BaseSpec {
     }
 
     "produce the same callback trace on repeated runs" in {
-      def deviceTrace(): (Map[String, List[Option[Boolean]]], Option[Int]) = {
-        val sap1 = SAP1(prog)
-        val devices = Await.result(sap1.setupDevices, Duration(60, "s"))
-        val sim = devices.sim
-        try {
+      def deviceTrace(): (Map[String, List[Option[Boolean]]], Option[Int]) =
+        withDeviceSap1(prog) { (sap1, devices) =>
+          val sim = devices.sim
           val trace = ListBuffer.empty[(String, Option[Boolean])]
           val halted = Promise[Unit]()
           val ports: List[(String, Port)] =
@@ -170,8 +168,7 @@ class ProgrammerSpec extends BaseSpec {
           Await.result(halted.future, Duration(60, "s"))
           watches.foreach(_.close())
           (trace.synchronized(trace.toList).groupMap(_._1)(_._2), outValue(sap1, stopped))
-        } finally sim.stop()
-      }
+        }
 
       val (trace1, out1) = deviceTrace()
       val (trace2, out2) = deviceTrace()

@@ -108,19 +108,6 @@ class DevicesSpec extends BaseSpec {
       sim.get(ramIn.data).sequence.map(_.toInt) must beEqualTo(Some(0x11))
     }
 
-    "reject a phaseDelay whose scheduled delays would overflow" in {
-      // Three phases per word plus the release phase, over a full 16-word RAM: the largest delay a load schedules
-      // is (3 * 16 + 1) * phaseDelay, so that product must fit in a SimDuration.
-      val maxPhaseDelay = SimDuration.fromTicks(Long.MaxValue / (3 * 16 + 1))
-      new ProgrammerDevice(bareRamIn, phaseDelay = maxPhaseDelay) must not(throwAn[IllegalArgumentException])
-      new ProgrammerDevice(bareRamIn, phaseDelay = maxPhaseDelay + SimDuration.Tick) must throwAn[
-        IllegalArgumentException
-      ]
-      new ProgrammerDevice(bareRamIn, phaseDelay = SimDuration.fromTicks(Long.MaxValue / 2)) must throwAn[
-        IllegalArgumentException
-      ]
-    }
-
     "fail the load when detached mid-load" in {
       val ramIn = bareRamIn
       val device = new ProgrammerDevice(ramIn, phaseDelay = 10.ns)

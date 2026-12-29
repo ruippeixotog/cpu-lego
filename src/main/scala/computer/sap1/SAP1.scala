@@ -36,9 +36,10 @@ case class SAP1(prog: List[MemEntry], debug: Boolean = false) {
   // derived wall-clock phase bound comfortably covers gate propagation.
   private val pacing: Pacing = Pacing(100.us, per = 1.second)
 
-  // Device mode paces far faster: the programmer and clock protocols run in simulated time, so pacing changes only
-  // how fast simulated time passes, never what happens in it.
-  private val devicePacing: Pacing = Pacing(10.ms, per = 1.second)
+  // Device protocols run in simulated time, so this only sets how fast they play out. The debug trace needs a slower
+  // pace, at which every clock half period spans several publishing quanta and so gets its own published state.
+  private val devicePacing: Pacing =
+    if (debug) Pacing(500.us, per = 1.second) else Pacing(10.ms, per = 1.second)
 
   /** Conservative hardware-style phase bound: every combinational path settles within (components + wires + 1)
     * gate/wire delays of its inputs changing, so holding one bound guarantees the previous drive has propagated
@@ -53,17 +54,6 @@ case class SAP1(prog: List[MemEntry], debug: Boolean = false) {
 
   /** The same conservative bound as [[phaseBound]], in wall-clock time through the simulator's pace. */
   val phaseBoundWall: FiniteDuration = pacing.wallTime(phaseBound)
-
-  /** [[phaseBound]] as a device delay: the phase delay of [[ProgrammerDevice]] and the half period of
-    * [[ClockDriverDevice]] in device mode.
-    */
-  private val phaseDelay: SimDuration = phaseBound
-
-  // With the debug trace on, device mode paces slower: the simulator publishes state once per 5 ms quantum, and at
-  // this pace a clock half period spans several quanta, so every half period gets its own published state even when
-  // the engine falls behind and catches up, and the trace shows each T-state once instead of skipping or repeating
-  // published blocks.
-  private val debugDevicePacing: Pacing = Pacing(500.us, per = 1.second)
 
   private[sap1] val clkOut = index.ports("sap1.clock.out")
   private val ringOut = index.buses("sap1.sequencer.ringCounter.out")
@@ -87,10 +77,9 @@ case class SAP1(prog: List[MemEntry], debug: Boolean = false) {
     * [[DeviceSAP1.load]] and [[DeviceSAP1.execute]].
     */
   def setupDevices(using ExecutionContext): Future[DeviceSAP1] = {
-    val pace: Pacing = if (debug) debugDevicePacing else devicePacing
-    val sim = RefSim(circuit, conf, pacing = pace)
-    val clock = new ClockDriverDevice(clkSig, hlt, phaseDelay)
-    val programmer = new ProgrammerDevice(ramIn, phaseDelay)
+    val sim = RefSim(circuit, conf, pacing = devicePacing)
+    val clock = new ClockDriverDevice(clkSig, hlt, phaseBound)
+    val programmer = new ProgrammerDevice(ramIn, phaseBound)
     sim.attach(clock)
     sim.attach(programmer)
     sim.start()

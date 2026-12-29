@@ -60,13 +60,7 @@ class Sap1Spec extends BaseSpec {
             sim
               .set(sap1.ramIn.prog, true)
               .set(sap1.ramIn.addr, addr.toBoolVec(4))
-              .set(
-                sap1.ramIn.data,
-                entry match {
-                  case instr: Instr => instr.repr
-                  case Data(value) => value.toBoolVec(8)
-                }
-              )
+              .set(sap1.ramIn.data, entry.bits(8))
               .run()
               .set(sap1.ramIn.write, true)
               .run()

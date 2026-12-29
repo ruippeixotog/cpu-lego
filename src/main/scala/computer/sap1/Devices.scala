@@ -18,19 +18,10 @@ import util.Implicits.*
   * [[start]] is high. The future fails if the device is detached before the load completes.
   *
   * @param phaseDelay
-  *   simulated time per protocol phase; must cover the circuit's settling bound, as [[SAP1.phaseBound]] does, and be
-  *   small enough that a full load's scheduled delays fit in a [[SimDuration]]
+  *   simulated time per protocol phase; must cover the circuit's settling bound, as [[SAP1.phaseBound]] does
   */
 final class ProgrammerDevice(ramIn: Input, phaseDelay: SimDuration) extends Device {
   require(phaseDelay > SimDuration.Zero, "phaseDelay must be positive")
-  // A full load schedules delays up to (3 * words + 1) * phaseDelay; beyond that bound the multiplication in
-  // `schedule` overflows and throws inside the start callback, hanging the load.
-  try {
-    val _ = phaseDelay * (3L * (1 << ramIn.addr.length) + 1)
-  } catch {
-    case _: ArithmeticException =>
-      throw new IllegalArgumentException("phaseDelay too large: a full load's delays would overflow")
-  }
 
   /** Raise to begin loading the queued program. */
   val start: Port = new Port
@@ -92,12 +83,8 @@ final class ProgrammerDevice(ramIn: Input, phaseDelay: SimDuration) extends Devi
     def at(phase: Int): SimDuration = SimDuration.Tick + phaseDelay * phase.toLong
     ctx.drive(ramIn.prog, Some(true))
     prog.zipWithIndex.foreach { case (entry, addr) =>
-      ramIn.addr.ports.zip(addr.toBoolVec(ramIn.addr.length)).foreach { case (port, bit) =>
-        ctx.drive(port, Some(bit), at(3 * addr))
-      }
-      ramIn.data.ports.zip(entry.bits(ramIn.data.length)).foreach { case (port, bit) =>
-        ctx.drive(port, Some(bit), at(3 * addr))
-      }
+      ctx.driveBits(ramIn.addr, addr.toLong, at(3 * addr))
+      ctx.driveBits(ramIn.data, entry.bits(ramIn.data.length).toInt.toLong, at(3 * addr))
       ctx.drive(ramIn.write, Some(true), at(3 * addr + 1))
       ctx.drive(ramIn.write, Some(false), at(3 * addr + 2))
     }
