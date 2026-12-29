@@ -17,6 +17,8 @@ final class GateEngine(private var p: GateProcessor) extends Engine {
 
   def get(bus: Ports): Vector[Option[Boolean]] = p.get(bus)
 
+  def releaseBits(bus: Ports): Unit = p = p.releaseBits(bus)
+
   def runTo(deadline: SimTime): Unit = p = p.runTo(deadline)
 
   def step(): Unit = p = p.step()
@@ -31,6 +33,9 @@ final class GateEngine(private var p: GateProcessor) extends Engine {
     p = p.watch(port) { q =>
       callback(q.get(port)); q
     }
+
+  def watch(bus: Ports)(callback: BusUpdate => Unit): Unit =
+    p = p.watch(bus)(callback)
 
   def attach(device: Device): DeviceHandle = {
     val (next, ctx) = p.attachNew(device)

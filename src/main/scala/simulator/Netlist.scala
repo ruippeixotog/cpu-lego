@@ -120,10 +120,10 @@ final class Netlist private (
     m.view.mapValues(_.toSet).toMap
   }
 
-  /** Canonical representative port of `port`'s net, if the port is known. */
-  def representativeOf(port: Port): Option[Port] = {
+  /** Canonical representative port of `port`'s net, or `port` itself when it is not in this netlist. */
+  def representativeOrSelf(port: Port): Port = {
     val id = portIds.get(port)
-    if (id == null) None else Some(ports(netRepresentative(netOfPort(id))))
+    if (id == null) port else ports(netRepresentative(netOfPort(id)))
   }
 
   /** Every port on the same net as `port`, if the port is known. */
