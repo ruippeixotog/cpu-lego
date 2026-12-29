@@ -11,7 +11,7 @@ The SAP-1 built here is as described in [Digital Computer Electronics](https://d
 - JDK 25 LTS (Temurin recommended).
 - [sbt](https://www.scala-sbt.org/) 1.10.x.
 
-Build and test with `sbt test`. Run the apps with `sbt "runMain computer.i8080.VM80aApp"` (VM80A) or `sbt "runMain computer.sap1.SAP1App"` (SAP-1); apps run in a forked JVM with generational ZGC enabled.
+Build and test with `sbt test`. Run the apps with `sbt "runMain computer.i8080.VM80aApp"` (VM80A) or `sbt "runMain computer.sap1.SAP1App"` (SAP-1); apps run in a forked JVM with generational ZGC enabled. The SAP-1 app also accepts `--devices` (`sbt "runMain computer.sap1.SAP1App --devices"`), which programs and clocks it through simulator devices in simulated time instead of the wall-clock protocol.
 
 ## Implementation
 

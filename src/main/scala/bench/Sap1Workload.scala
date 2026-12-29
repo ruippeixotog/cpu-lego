@@ -1,7 +1,7 @@
 package bench
 
 import component.sap1.Input
-import computer.sap1.{Data, Instr, SAP1}
+import computer.sap1.{SAP1, bits}
 import core.*
 import simulator.{Circuit, Engine}
 import util.Implicits.*
@@ -71,13 +71,9 @@ private[bench] final class Sap1Run(sap1: SAP1, engineFactory: Workload.EngineFac
   private def loadProgram(): Unit = {
     val ram: Input = ramIn
     SAP1.demoProg.zipWithIndex.foreach { case (entry, addr) =>
-      val data: Seq[Boolean] = entry match {
-        case instr: Instr => instr.repr
-        case Data(value) => value.toBoolVec(8)
-      }
       engine.set(ram.prog, Some(true))
       engine.set(ram.addr, addr.toBoolVec(ram.addr.length))
-      engine.set(ram.data, data)
+      engine.set(ram.data, entry.bits(ram.data.length))
       engine.set(ram.write, Some(false))
       engine.runTo(engine.now + bound)
       engine.set(ram.write, Some(true))

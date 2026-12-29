@@ -166,13 +166,7 @@ class RamDeviceSap1Spec extends BaseSpec {
             sim
               .set(ramIn.prog, true)
               .set(ramIn.addr, addr.toBoolVec(4))
-              .set(
-                ramIn.data,
-                entry match {
-                  case instr: Instr => instr.repr
-                  case Data(value) => value.toBoolVec(8)
-                }
-              )
+              .set(ramIn.data, entry.bits(8))
               .run()
               .set(ramIn.write, true)
               .run()
